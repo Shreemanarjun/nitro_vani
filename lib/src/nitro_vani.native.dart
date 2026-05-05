@@ -54,14 +54,16 @@ enum MicPermissionStatus {
   notDetermined,
 }
 
-@HybridStruct(zeroCopy: ['pcm'])
+@HybridStruct(zeroCopy: ['pcmData'])
 class PcmChunk {
   PcmChunk({
-    required this.pcm,
+    required this.pcmData,
     required this.timestampMs,
     required this.sampleRate,
   });
-  final Uint8List pcm; // raw 16-bit PCM — zero copy
+
+  @ZeroCopy()
+  final Uint8List pcmData; // raw 16-bit PCM — zero copy
   final int timestampMs; // wall-clock ms
   final int sampleRate; // always 16000
 }

@@ -68,7 +68,7 @@ static jmethodID g_mid_nitro_vani_register_pcm_stream_stream_call = nullptr;
 static jmethodID g_mid_nitro_vani_release_pcm_stream_stream_call = nullptr;
 static jclass g_cls_PcmChunk = nullptr;
 static jmethodID g_ctor_PcmChunk = nullptr;
-static jfieldID g_fid_PcmChunk_pcm = nullptr;
+static jfieldID g_fid_PcmChunk_pcmData = nullptr;
 static jfieldID g_fid_PcmChunk_timestampMs = nullptr;
 static jfieldID g_fid_PcmChunk_sampleRate = nullptr;
 
@@ -113,27 +113,28 @@ static void nitro_report_jni_exception(JNIEnv* env, jthrowable ex) {
 
 static PcmChunk pack_PcmChunk_from_jni(JNIEnv* env, jobject obj) {
     PcmChunk result;
-    jobject buf_pcm = env->GetObjectField(obj, g_fid_PcmChunk_pcm);
-    if (buf_pcm == nullptr) {
+    jobject buf_pcmData = env->GetObjectField(obj, g_fid_PcmChunk_pcmData);
+    if (buf_pcmData == nullptr) {
         jclass npe = env->FindClass("java/lang/NullPointerException");
-        if (npe) env->ThrowNew(npe, "PcmChunk.pcm: TypedData ByteBuffer is null");
+        if (npe) env->ThrowNew(npe, "PcmChunk.pcmData: TypedData ByteBuffer is null");
         return result;
     }
-    result.pcm = (uint8_t*)env->GetDirectBufferAddress(buf_pcm);
-    env->DeleteLocalRef(buf_pcm);
+    result.pcmData = (uint8_t*)env->GetDirectBufferAddress(buf_pcmData);
+    result.pcmDataLength = (int64_t)env->GetDirectBufferCapacity(buf_pcmData);
+    env->DeleteLocalRef(buf_pcmData);
     result.timestampMs = env->GetLongField(obj, g_fid_PcmChunk_timestampMs);
     result.sampleRate = env->GetLongField(obj, g_fid_PcmChunk_sampleRate);
     return result;
 }
 static jobject unpack_PcmChunk_to_jni(JNIEnv* env, const PcmChunk* st) {
-    if (st->pcm == nullptr) {
+    if (st->pcmData == nullptr) {
         jclass npe = env->FindClass("java/lang/NullPointerException");
-        if (npe) env->ThrowNew(npe, "PcmChunk.pcm: TypedData pointer is null");
+        if (npe) env->ThrowNew(npe, "PcmChunk.pcmData: TypedData pointer is null");
         return nullptr;
     }
-    jobject dbuf_pcm = env->NewDirectByteBuffer((void*)st->pcm, st->size);
-    jobject result = env->NewObject(g_cls_PcmChunk, g_ctor_PcmChunk, dbuf_pcm, (jlong)st->timestampMs, (jlong)st->sampleRate);
-    if (dbuf_pcm) env->DeleteLocalRef(dbuf_pcm);
+    jobject dbuf_pcmData = env->NewDirectByteBuffer((void*)st->pcmData, st->pcmDataLength);
+    jobject result = env->NewObject(g_cls_PcmChunk, g_ctor_PcmChunk, dbuf_pcmData, (jlong)st->timestampMs, (jlong)st->sampleRate);
+    if (dbuf_pcmData) env->DeleteLocalRef(dbuf_pcmData);
     return result;
 }
 
@@ -187,7 +188,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
             g_cls_PcmChunk = (jclass)env->NewGlobalRef(local_cls_PcmChunk);
             env->DeleteLocalRef(local_cls_PcmChunk);
             g_ctor_PcmChunk = env->GetMethodID(g_cls_PcmChunk, "<init>", "(Ljava/nio/ByteBuffer;JJ)V");
-            g_fid_PcmChunk_pcm = env->GetFieldID(g_cls_PcmChunk, "pcm", "Ljava/nio/ByteBuffer;");
+            g_fid_PcmChunk_pcmData = env->GetFieldID(g_cls_PcmChunk, "pcmData", "Ljava/nio/ByteBuffer;");
             g_fid_PcmChunk_timestampMs = env->GetFieldID(g_cls_PcmChunk, "timestampMs", "J");
             g_fid_PcmChunk_sampleRate = env->GetFieldID(g_cls_PcmChunk, "sampleRate", "J");
         }

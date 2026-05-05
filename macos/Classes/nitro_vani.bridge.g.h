@@ -38,7 +38,8 @@ typedef enum {
 #ifndef NITRO_STRUCT_PCMCHUNK_DEFINED
 #define NITRO_STRUCT_PCMCHUNK_DEFINED
 typedef struct {
-  uint8_t* pcm; /* zero-copy */
+  uint8_t* pcmData; /* zero-copy */
+  int64_t pcmDataLength; /* synthesized: element count for zero-copy buffer */
   int64_t timestampMs; 
   int64_t sampleRate; 
 } PcmChunk;

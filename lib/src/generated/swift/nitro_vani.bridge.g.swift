@@ -15,7 +15,8 @@ public enum MicPermissionStatus: Int64 {
 
 // --- Structs ---
 public struct PcmChunk {
-  public var pcm: UnsafeMutablePointer<UInt8>?
+  public var pcmData: UnsafeMutablePointer<UInt8>?
+  public var pcmDataLength: Int64
   public var timestampMs: Int64
   public var sampleRate: Int64
 }

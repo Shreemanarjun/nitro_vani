@@ -20,6 +20,12 @@ dev_dependencies:
   build_runner: ^2.4.0
   nitro_generator: ^0.4.0
 
+dependency_overrides:
+  nitro_generator:
+    path: /Users/shreemanarjunsahu/personal/flutter_package/nitro_ecosystem/packages/nitro_generator
+  nitrogen_cli:
+    path: /Users/shreemanarjunsahu/personal/flutter_package/nitro_ecosystem/packages/nitrogen_cli
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 

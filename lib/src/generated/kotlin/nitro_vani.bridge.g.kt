@@ -25,13 +25,13 @@ enum class MicPermissionStatus(val nativeValue: Long) {
 
 // --- Structs ---
 @androidx.annotation.Keep
-data class PcmChunk(val pcm: java.nio.ByteBuffer, val timestampMs: Long, val sampleRate: Long) {
+data class PcmChunk(val pcmData: java.nio.ByteBuffer, val timestampMs: Long, val sampleRate: Long) {
     companion object {
         @JvmStatic fun decodeFrom(buf: java.nio.ByteBuffer): PcmChunk {
-            val pcm = { buf.long; java.nio.ByteBuffer.allocate(0) }()
+            val pcmData = { buf.long; java.nio.ByteBuffer.allocate(0) }()
             val timestampMs = buf.long
             val sampleRate = buf.long
-            return PcmChunk(pcm, timestampMs, sampleRate)
+            return PcmChunk(pcmData, timestampMs, sampleRate)
         }
         @JvmStatic fun decode(bytes: ByteArray): PcmChunk {
             val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
