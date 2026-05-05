@@ -31,6 +31,23 @@ public:
     // ── Methods ──────────────────────────────────────────────────────────
     virtual double add(double a, double b) = 0;
     virtual std::string getGreeting(const std::string& name) = 0;
+    virtual MicPermissionStatus checkPermission() = 0;
+    virtual MicPermissionStatus requestPermission() = 0;
+    virtual void startCapture(int64_t sampleRate) = 0;
+    virtual void stopCapture() = 0;
+    virtual void pauseCapture() = 0;
+    virtual void resumeCapture() = 0;
+
+    // ── Properties ───────────────────────────────────────────────────────
+    virtual bool get_isCapturing() const = 0;
+    virtual MicPermissionStatus get_currentPermissionStatus() const = 0;
+
+    // ── Streams ──────────────────────────────────────────────────────────
+    // Call the emit_* helpers below to push items to Dart from any thread.
+    /// Emit a value on the permissionStream stream.
+    void emit_permissionStream(MicPermissionStatus item);
+    /// Emit a value on the pcmStream stream.
+    void emit_pcmStream(PcmChunk item);
 
 protected:
     HybridNitroVani() = default;

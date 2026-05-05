@@ -34,6 +34,13 @@ static void nitro_report_error(const char* name, const char* message, const char
 }
 }
 
+extern "C" {
+void nitro_vani_release_PcmChunk(void* ptr) {
+    if (!ptr) return;
+    free(ptr);
+}
+}
+
 #ifdef __ANDROID__
 #include <jni.h>
 #include <android/log.h>
@@ -47,6 +54,23 @@ static jmethodID g_exc_getName = nullptr;
 static jmethodID g_exc_getMessage = nullptr;
 static jmethodID g_mid_add_call = nullptr;
 static jmethodID g_mid_getGreeting_call = nullptr;
+static jmethodID g_mid_checkPermission_call = nullptr;
+static jmethodID g_mid_requestPermission_call = nullptr;
+static jmethodID g_mid_startCapture_call = nullptr;
+static jmethodID g_mid_stopCapture_call = nullptr;
+static jmethodID g_mid_pauseCapture_call = nullptr;
+static jmethodID g_mid_resumeCapture_call = nullptr;
+static jmethodID g_mid_nitro_vani_get_is_capturing_call = nullptr;
+static jmethodID g_mid_nitro_vani_get_current_permission_status_call = nullptr;
+static jmethodID g_mid_nitro_vani_register_permission_stream_stream_call = nullptr;
+static jmethodID g_mid_nitro_vani_release_permission_stream_stream_call = nullptr;
+static jmethodID g_mid_nitro_vani_register_pcm_stream_stream_call = nullptr;
+static jmethodID g_mid_nitro_vani_release_pcm_stream_stream_call = nullptr;
+static jclass g_cls_PcmChunk = nullptr;
+static jmethodID g_ctor_PcmChunk = nullptr;
+static jfieldID g_fid_PcmChunk_pcm = nullptr;
+static jfieldID g_fid_PcmChunk_timestampMs = nullptr;
+static jfieldID g_fid_PcmChunk_sampleRate = nullptr;
 
 // RAII guard: auto-detaches a thread from the JVM when it exits.
 // One instance is stored in thread-local storage; its destructor fires
@@ -87,6 +111,31 @@ static void nitro_report_jni_exception(JNIEnv* env, jthrowable ex) {
     env->DeleteLocalRef(ex);
 }
 
+static PcmChunk pack_PcmChunk_from_jni(JNIEnv* env, jobject obj) {
+    PcmChunk result;
+    jobject buf_pcm = env->GetObjectField(obj, g_fid_PcmChunk_pcm);
+    if (buf_pcm == nullptr) {
+        jclass npe = env->FindClass("java/lang/NullPointerException");
+        if (npe) env->ThrowNew(npe, "PcmChunk.pcm: TypedData ByteBuffer is null");
+        return result;
+    }
+    result.pcm = (uint8_t*)env->GetDirectBufferAddress(buf_pcm);
+    env->DeleteLocalRef(buf_pcm);
+    result.timestampMs = env->GetLongField(obj, g_fid_PcmChunk_timestampMs);
+    result.sampleRate = env->GetLongField(obj, g_fid_PcmChunk_sampleRate);
+    return result;
+}
+static jobject unpack_PcmChunk_to_jni(JNIEnv* env, const PcmChunk* st) {
+    if (st->pcm == nullptr) {
+        jclass npe = env->FindClass("java/lang/NullPointerException");
+        if (npe) env->ThrowNew(npe, "PcmChunk.pcm: TypedData pointer is null");
+        return nullptr;
+    }
+    jobject dbuf_pcm = env->NewDirectByteBuffer((void*)st->pcm, st->size);
+    jobject result = env->NewObject(g_cls_PcmChunk, g_ctor_PcmChunk, dbuf_pcm, (jlong)st->timestampMs, (jlong)st->sampleRate);
+    if (dbuf_pcm) env->DeleteLocalRef(dbuf_pcm);
+    return result;
+}
 
 extern "C" {
 
@@ -117,6 +166,31 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     if (g_bridgeClass != nullptr) {
         g_mid_add_call = env->GetStaticMethodID(g_bridgeClass, "add_call", "(DD)D");
         g_mid_getGreeting_call = env->GetStaticMethodID(g_bridgeClass, "getGreeting_call", "(Ljava/lang/String;)Ljava/lang/String;");
+        g_mid_checkPermission_call = env->GetStaticMethodID(g_bridgeClass, "checkPermission_call", "()J");
+        g_mid_requestPermission_call = env->GetStaticMethodID(g_bridgeClass, "requestPermission_call", "()J");
+        g_mid_startCapture_call = env->GetStaticMethodID(g_bridgeClass, "startCapture_call", "(J)V");
+        g_mid_stopCapture_call = env->GetStaticMethodID(g_bridgeClass, "stopCapture_call", "()V");
+        g_mid_pauseCapture_call = env->GetStaticMethodID(g_bridgeClass, "pauseCapture_call", "()V");
+        g_mid_resumeCapture_call = env->GetStaticMethodID(g_bridgeClass, "resumeCapture_call", "()V");
+        g_mid_nitro_vani_get_is_capturing_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_get_is_capturing_call", "()Z");
+        g_mid_nitro_vani_get_current_permission_status_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_get_current_permission_status_call", "()J");
+        g_mid_nitro_vani_register_permission_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_register_permission_stream_stream_call", "(J)V");
+        g_mid_nitro_vani_release_permission_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_release_permission_stream_stream_call", "(J)V");
+        g_mid_nitro_vani_register_pcm_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_register_pcm_stream_stream_call", "(J)V");
+        g_mid_nitro_vani_release_pcm_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "nitro_vani_release_pcm_stream_stream_call", "(J)V");
+    }
+
+    // Cache struct class + ctor + field IDs
+    {
+        jclass local_cls_PcmChunk = env->FindClass("nitro/nitro_vani_module/PcmChunk");
+        if (local_cls_PcmChunk != nullptr) {
+            g_cls_PcmChunk = (jclass)env->NewGlobalRef(local_cls_PcmChunk);
+            env->DeleteLocalRef(local_cls_PcmChunk);
+            g_ctor_PcmChunk = env->GetMethodID(g_cls_PcmChunk, "<init>", "(Ljava/nio/ByteBuffer;JJ)V");
+            g_fid_PcmChunk_pcm = env->GetFieldID(g_cls_PcmChunk, "pcm", "Ljava/nio/ByteBuffer;");
+            g_fid_PcmChunk_timestampMs = env->GetFieldID(g_cls_PcmChunk, "timestampMs", "J");
+            g_fid_PcmChunk_sampleRate = env->GetFieldID(g_cls_PcmChunk, "sampleRate", "J");
+        }
     }
 
     return JNI_VERSION_1_6;
@@ -177,6 +251,163 @@ const char* nitro_vani_get_greeting(const char* name) {
     return result;
 }
 
+int64_t nitro_vani_check_permission(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return 0;
+    jmethodID methodId = g_mid_checkPermission_call;
+    if (methodId == nullptr) { LOGE("Method not found: checkPermission_call sig=()J"); return 0; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return 0;
+    int64_t res = env->CallStaticLongMethod(g_bridgeClass, methodId);
+    if (env->ExceptionCheck()) {
+        nitro_report_jni_exception(env, env->ExceptionOccurred());
+        env->PopLocalFrame(nullptr);
+        return 0;
+    }
+    env->PopLocalFrame(nullptr);
+    return res;
+}
+
+int64_t nitro_vani_request_permission(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return 0;
+    jmethodID methodId = g_mid_requestPermission_call;
+    if (methodId == nullptr) { LOGE("Method not found: requestPermission_call sig=()J"); return 0; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return 0;
+    int64_t res = env->CallStaticLongMethod(g_bridgeClass, methodId);
+    if (env->ExceptionCheck()) {
+        nitro_report_jni_exception(env, env->ExceptionOccurred());
+        env->PopLocalFrame(nullptr);
+        return 0;
+    }
+    env->PopLocalFrame(nullptr);
+    return res;
+}
+
+void nitro_vani_start_capture(int64_t sampleRate) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_startCapture_call;
+    if (methodId == nullptr) { LOGE("Method not found: startCapture_call sig=(J)V"); return; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return;
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, sampleRate);
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) { nitro_report_jni_exception(env, env->ExceptionOccurred()); }
+}
+
+void nitro_vani_stop_capture(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_stopCapture_call;
+    if (methodId == nullptr) { LOGE("Method not found: stopCapture_call sig=()V"); return; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return;
+    env->CallStaticVoidMethod(g_bridgeClass, methodId);
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) { nitro_report_jni_exception(env, env->ExceptionOccurred()); }
+}
+
+void nitro_vani_pause_capture(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_pauseCapture_call;
+    if (methodId == nullptr) { LOGE("Method not found: pauseCapture_call sig=()V"); return; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return;
+    env->CallStaticVoidMethod(g_bridgeClass, methodId);
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) { nitro_report_jni_exception(env, env->ExceptionOccurred()); }
+}
+
+void nitro_vani_resume_capture(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_resumeCapture_call;
+    if (methodId == nullptr) { LOGE("Method not found: resumeCapture_call sig=()V"); return; }
+
+    nitro_vani_clear_error();
+    if (env->PushLocalFrame(16) != 0) return;
+    env->CallStaticVoidMethod(g_bridgeClass, methodId);
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) { nitro_report_jni_exception(env, env->ExceptionOccurred()); }
+}
+
+int8_t nitro_vani_get_is_capturing(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return false;
+    jmethodID methodId = g_mid_nitro_vani_get_is_capturing_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_get_is_capturing_call sig=()Z"); return false; }
+    if (env->PushLocalFrame(8) != 0) return false;
+    bool res = env->CallStaticBooleanMethod(g_bridgeClass, methodId);
+    env->PopLocalFrame(nullptr);
+    return res;
+}
+
+int64_t nitro_vani_get_current_permission_status(void) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return 0;
+    jmethodID methodId = g_mid_nitro_vani_get_current_permission_status_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_get_current_permission_status_call sig=()J"); return 0; }
+    if (env->PushLocalFrame(8) != 0) return 0;
+    int64_t res = (int64_t)env->CallStaticLongMethod(g_bridgeClass, methodId);
+    env->PopLocalFrame(nullptr);
+    return res;
+}
+
+void nitro_vani_register_permission_stream_stream(int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_nitro_vani_register_permission_stream_stream_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_register_permission_stream_stream_call sig=(J)V"); return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, dart_port);
+}
+
+void nitro_vani_release_permission_stream_stream(int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_nitro_vani_release_permission_stream_stream_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_release_permission_stream_stream_call sig=(J)V"); return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, dart_port);
+}
+
+JNIEXPORT void JNICALL Java_nitro_nitro_1vani_1module_NitroVaniJniBridge_emit_1permissionStream(JNIEnv* env, jobject thiz, jlong dartPort, jobject item) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kNull;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+void nitro_vani_register_pcm_stream_stream(int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_nitro_vani_register_pcm_stream_stream_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_register_pcm_stream_stream_call sig=(J)V"); return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, dart_port);
+}
+
+void nitro_vani_release_pcm_stream_stream(int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) return;
+    jmethodID methodId = g_mid_nitro_vani_release_pcm_stream_stream_call;
+    if (methodId == nullptr) { LOGE("Method not found: nitro_vani_release_pcm_stream_stream_call sig=(J)V"); return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, dart_port);
+}
+
+JNIEXPORT void JNICALL Java_nitro_nitro_1vani_1module_NitroVaniJniBridge_emit_1pcmStream(JNIEnv* env, jobject thiz, jlong dartPort, jobject item) {
+    Dart_CObject obj;
+    PcmChunk* st_ptr = (PcmChunk*)malloc(sizeof(PcmChunk));
+    *st_ptr = pack_PcmChunk_from_jni(env, item);
+    obj.type = Dart_CObject_kInt64;
+    obj.value.as_int64 = (intptr_t)st_ptr;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
 JNIEXPORT void JNICALL Java_nitro_nitro_1vani_1module_NitroVaniJniBridge_initialize(JNIEnv* env, jobject thiz, jclass bridgeClass) {
     if (g_bridgeClass == nullptr) {
         g_bridgeClass = (jclass)env->NewGlobalRef(bridgeClass);
@@ -214,6 +445,133 @@ const char* nitro_vani_get_greeting(const char* name) {
 #else
     return _nitro_vani_call_getGreeting(name);
 #endif
+}
+
+extern int64_t _nitro_vani_call_checkPermission(void);
+int64_t nitro_vani_check_permission(void) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        return _nitro_vani_call_checkPermission();
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+        return 0;
+    }
+#else
+    return _nitro_vani_call_checkPermission();
+#endif
+}
+
+extern int64_t _nitro_vani_call_requestPermission(void);
+int64_t nitro_vani_request_permission(void) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        return _nitro_vani_call_requestPermission();
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+        return 0;
+    }
+#else
+    return _nitro_vani_call_requestPermission();
+#endif
+}
+
+extern void _nitro_vani_call_startCapture(int64_t sampleRate);
+void nitro_vani_start_capture(int64_t sampleRate) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        _nitro_vani_call_startCapture(sampleRate);
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+    }
+#else
+    _nitro_vani_call_startCapture(sampleRate);
+#endif
+}
+
+extern void _nitro_vani_call_stopCapture(void);
+void nitro_vani_stop_capture(void) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        _nitro_vani_call_stopCapture();
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+    }
+#else
+    _nitro_vani_call_stopCapture();
+#endif
+}
+
+extern void _nitro_vani_call_pauseCapture(void);
+void nitro_vani_pause_capture(void) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        _nitro_vani_call_pauseCapture();
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+    }
+#else
+    _nitro_vani_call_pauseCapture();
+#endif
+}
+
+extern void _nitro_vani_call_resumeCapture(void);
+void nitro_vani_resume_capture(void) {
+    nitro_vani_clear_error();
+#ifdef __OBJC__
+    @try {
+        _nitro_vani_call_resumeCapture();
+    } @catch (NSException* e) {
+        nitro_report_error([e.name UTF8String], [e.reason UTF8String], nullptr, nullptr);
+    }
+#else
+    _nitro_vani_call_resumeCapture();
+#endif
+}
+
+extern int8_t _nitro_vani_call_get_isCapturing(void);
+int8_t nitro_vani_get_is_capturing(void) {
+    return _nitro_vani_call_get_isCapturing();
+}
+
+extern int64_t _nitro_vani_call_get_currentPermissionStatus(void);
+int64_t nitro_vani_get_current_permission_status(void) {
+    return _nitro_vani_call_get_currentPermissionStatus();
+}
+
+void _emit_permissionStream_to_dart(int64_t dartPort, void* item) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kNull;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+extern void _nitro_vani_register_permissionStream_stream(int64_t dartPort, void (*emitCb)(int64_t, void*));
+void nitro_vani_register_permission_stream_stream(int64_t dart_port) {
+    _nitro_vani_register_permissionStream_stream(dart_port, _emit_permissionStream_to_dart);
+}
+extern void _nitro_vani_release_permissionStream_stream(int64_t dart_port);
+void nitro_vani_release_permission_stream_stream(int64_t dart_port) {
+    _nitro_vani_release_permissionStream_stream(dart_port);
+}
+
+void _emit_pcmStream_to_dart(int64_t dartPort, void* item) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kInt64;
+    obj.value.as_int64 = (intptr_t)item;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+extern void _nitro_vani_register_pcmStream_stream(int64_t dartPort, void (*emitCb)(int64_t, void*));
+void nitro_vani_register_pcm_stream_stream(int64_t dart_port) {
+    _nitro_vani_register_pcmStream_stream(dart_port, _emit_pcmStream_to_dart);
+}
+extern void _nitro_vani_release_pcmStream_stream(int64_t dart_port);
+void nitro_vani_release_pcm_stream_stream(int64_t dart_port) {
+    _nitro_vani_release_pcmStream_stream(dart_port);
 }
 
 } // extern "C"

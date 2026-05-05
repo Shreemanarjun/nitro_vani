@@ -9,6 +9,55 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
+// --- Enums ---
+@Keep
+enum class MicPermissionStatus(val nativeValue: Long) {
+  GRANTED(0),
+  DENIED(1),
+  DENIEDFOREVER(2),
+  RESTRICTED(3),
+  NOTDETERMINED(4);
+
+  companion object {
+    fun fromNative(v: Long): MicPermissionStatus = values().first { it.nativeValue == v }
+  }
+}
+
+// --- Structs ---
+@androidx.annotation.Keep
+data class PcmChunk(val pcm: java.nio.ByteBuffer, val timestampMs: Long, val sampleRate: Long) {
+    companion object {
+        @JvmStatic fun decodeFrom(buf: java.nio.ByteBuffer): PcmChunk {
+            val pcm = { buf.long; java.nio.ByteBuffer.allocate(0) }()
+            val timestampMs = buf.long
+            val sampleRate = buf.long
+            return PcmChunk(pcm, timestampMs, sampleRate)
+        }
+        @JvmStatic fun decode(bytes: ByteArray): PcmChunk {
+            val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            return decodeFrom(buf)
+        }
+    }
+
+    fun writeFieldsTo(out: java.io.ByteArrayOutputStream, buf: java.nio.ByteBuffer) {
+        fun writeInt(v: Long) { buf.clear(); buf.putLong(v); out.write(buf.array()) }
+        @Suppress("UNUSED_PARAMETER") fun writeInt32(v: Int) { buf.clear(); buf.putInt(v); out.write(buf.array(), 0, 4) }
+        fun writeDouble(v: Double) { buf.clear(); buf.putDouble(v); out.write(buf.array()) }
+        fun writeBool(v: Boolean) { out.write(if (v) 1 else 0) }
+        fun writeString(v: String) { val b = v.toByteArray(Charsets.UTF_8); writeInt32(b.size); out.write(b) }
+        writeInt(0L)
+        writeInt(timestampMs)
+        writeInt(sampleRate)
+    }
+
+    fun encode(): ByteArray {
+        val out = java.io.ByteArrayOutputStream(52)
+        val buf = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        writeFieldsTo(out, buf)
+        return out.toByteArray()
+    }
+}
+
 /**
  * Contract for the [NitroVani] module.
  * Implement this in your Kotlin source code.
@@ -16,6 +65,16 @@ import kotlinx.coroutines.runBlocking
 interface HybridNitroVaniSpec {
     fun add(a: Double, b: Double): Double
     suspend fun getGreeting(name: String): String
+    suspend fun checkPermission(): MicPermissionStatus
+    suspend fun requestPermission(): MicPermissionStatus
+    suspend fun startCapture(sampleRate: Long): Unit
+    fun stopCapture(): Unit
+    fun pauseCapture(): Unit
+    fun resumeCapture(): Unit
+    val isCapturing: Boolean
+    val currentPermissionStatus: MicPermissionStatus
+    val permissionStream: Flow<MicPermissionStatus>
+    val pcmStream: Flow<PcmChunk>
 }
 
 @Keep
@@ -40,6 +99,66 @@ object NitroVaniJniBridge {
             runBlocking { impl.getGreeting(name) }
         }).get()
     }
+    @JvmStatic fun checkPermission_call(): Long {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return _asyncExecutor.submit(java.util.concurrent.Callable { runBlocking { impl.checkPermission() } }).get().nativeValue
+    }
+    @JvmStatic fun requestPermission_call(): Long {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return _asyncExecutor.submit(java.util.concurrent.Callable { runBlocking { impl.requestPermission() } }).get().nativeValue
+    }
+    @JvmStatic fun startCapture_call(sampleRate: Long): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return _asyncExecutor.submit(java.util.concurrent.Callable {
+            runBlocking { impl.startCapture(sampleRate) }
+        }).get()
+    }
+    @JvmStatic fun stopCapture_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.stopCapture()
+    }
+    @JvmStatic fun pauseCapture_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.pauseCapture()
+    }
+    @JvmStatic fun resumeCapture_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.resumeCapture()
+    }
+    @JvmStatic fun nitro_vani_get_is_capturing_call(): Boolean {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return impl.isCapturing
+    }
+    @JvmStatic fun nitro_vani_get_current_permission_status_call(): Long {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return impl.currentPermissionStatus.nativeValue
+    }
     private val _streamJobs = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, kotlinx.coroutines.Job>()
 
+    @JvmStatic external fun emit_permissionStream(dartPort: Long, item: MicPermissionStatus): Unit
+
+    @JvmStatic fun nitro_vani_register_permission_stream_stream_call(dartPort: Long) {
+        val impl = implementation ?: return
+        _streamJobs[Pair("permissionStream", dartPort)] = CoroutineScope(Dispatchers.Default).launch {
+            impl.permissionStream.collect { item -> 
+                emit_permissionStream(dartPort, item)
+            }
+        }
+    }
+    @JvmStatic fun nitro_vani_release_permission_stream_stream_call(dartPort: Long) {
+        _streamJobs.remove(Pair("permissionStream", dartPort))?.cancel()
+    }
+    @JvmStatic external fun emit_pcmStream(dartPort: Long, item: PcmChunk): Unit
+
+    @JvmStatic fun nitro_vani_register_pcm_stream_stream_call(dartPort: Long) {
+        val impl = implementation ?: return
+        _streamJobs[Pair("pcmStream", dartPort)] = CoroutineScope(Dispatchers.Default).launch {
+            impl.pcmStream.collect { item -> 
+                emit_pcmStream(dartPort, item)
+            }
+        }
+    }
+    @JvmStatic fun nitro_vani_release_pcm_stream_stream_call(dartPort: Long) {
+        _streamJobs.remove(Pair("pcmStream", dartPort))?.cancel()
+    }
 }

@@ -25,6 +25,25 @@ typedef struct {
 } NitroError;
 #endif
 
+// --- Enums ---
+typedef enum {
+  MICPERMISSIONSTATUS_GRANTED = 0,
+  MICPERMISSIONSTATUS_DENIED = 1,
+  MICPERMISSIONSTATUS_DENIED_FOREVER = 2,
+  MICPERMISSIONSTATUS_RESTRICTED = 3,
+  MICPERMISSIONSTATUS_NOT_DETERMINED = 4,
+} MicPermissionStatus;
+
+// --- Structs ---
+#ifndef NITRO_STRUCT_PCMCHUNK_DEFINED
+#define NITRO_STRUCT_PCMCHUNK_DEFINED
+typedef struct {
+  uint8_t* pcm; /* zero-copy */
+  int64_t timestampMs; 
+  int64_t sampleRate; 
+} PcmChunk;
+#endif // NITRO_STRUCT_PCMCHUNK_DEFINED
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +56,27 @@ NITRO_EXPORT void nitro_vani_clear_error(void);
 // Methods
 NITRO_EXPORT double nitro_vani_add(double a, double b);
 NITRO_EXPORT const char* nitro_vani_get_greeting(const char* name);
+NITRO_EXPORT int64_t nitro_vani_check_permission(void);
+NITRO_EXPORT int64_t nitro_vani_request_permission(void);
+NITRO_EXPORT void nitro_vani_start_capture(int64_t sampleRate);
+NITRO_EXPORT void nitro_vani_stop_capture(void);
+NITRO_EXPORT void nitro_vani_pause_capture(void);
+NITRO_EXPORT void nitro_vani_resume_capture(void);
+
+// Properties
+NITRO_EXPORT int8_t nitro_vani_get_is_capturing(void);
+NITRO_EXPORT int64_t nitro_vani_get_current_permission_status(void);
+
+// Streams
+// Stream<MicPermissionStatus> permissionStream
+NITRO_EXPORT void nitro_vani_register_permission_stream_stream(int64_t dart_port);
+NITRO_EXPORT void nitro_vani_release_permission_stream_stream(int64_t dart_port);
+// Stream<PcmChunk> pcmStream
+NITRO_EXPORT void nitro_vani_register_pcm_stream_stream(int64_t dart_port);
+NITRO_EXPORT void nitro_vani_release_pcm_stream_stream(int64_t dart_port);
+
+// Struct release functions
+NITRO_EXPORT void nitro_vani_release_PcmChunk(void* ptr);
 
 #ifdef __cplusplus
 }
