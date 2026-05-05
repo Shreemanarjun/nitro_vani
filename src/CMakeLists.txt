@@ -12,6 +12,9 @@ add_library(nitro_vani SHARED
   "dart_api_dl.c"
 )
 
+if(NOT ANDROID)
+  target_sources(nitro_vani PRIVATE "HybridNitroVani.cpp")
+endif()
 target_include_directories(nitro_vani PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${GENERATED_CPP}"
