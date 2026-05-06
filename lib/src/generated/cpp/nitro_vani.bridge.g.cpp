@@ -458,6 +458,13 @@ JNIEXPORT void JNICALL Java_nitro_nitro_1vani_1module_NitroVaniJniBridge_emit_1r
     Dart_CObject obj;
     PcmChunk* st_ptr = (PcmChunk*)malloc(sizeof(PcmChunk));
     *st_ptr = pack_PcmChunk_from_jni(env, item);
+    // Check if pack_ threw an exception (e.g., heap ByteBuffer for @ZeroCopy)
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        free(st_ptr);
+        return;
+    }
     obj.type = Dart_CObject_kInt64;
     obj.value.as_int64 = (intptr_t)st_ptr;
     // Keep item alive so JVM does not GC the ByteBuffer backing st_ptr's zero-copy fields.
@@ -488,6 +495,13 @@ JNIEXPORT void JNICALL Java_nitro_nitro_1vani_1module_NitroVaniJniBridge_emit_1p
     Dart_CObject obj;
     PcmChunk* st_ptr = (PcmChunk*)malloc(sizeof(PcmChunk));
     *st_ptr = pack_PcmChunk_from_jni(env, item);
+    // Check if pack_ threw an exception (e.g., heap ByteBuffer for @ZeroCopy)
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        free(st_ptr);
+        return;
+    }
     obj.type = Dart_CObject_kInt64;
     obj.value.as_int64 = (intptr_t)st_ptr;
     // Keep item alive so JVM does not GC the ByteBuffer backing st_ptr's zero-copy fields.

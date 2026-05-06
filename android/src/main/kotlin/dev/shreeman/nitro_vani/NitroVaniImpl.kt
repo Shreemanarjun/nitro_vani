@@ -256,11 +256,15 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
                     val read = raf.read(buf)
                     if (read <= 0) break // EOF
 
-                    // Heap buffer — same reasoning as capture path (avoids GC/JNI race)
+                    // Direct buffer — required for @ZeroCopy fields
                     val pcmBytes = buf.copyOfRange(0, read)
+                    val directBuf = ByteBuffer.allocateDirect(pcmBytes.size)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    directBuf.put(pcmBytes)
+                    directBuf.rewind()
                     _replayFlow.tryEmit(
                         PcmChunk(
-                            pcmData = ByteBuffer.wrap(pcmBytes),
+                            pcmData = directBuf,
                             timestampMs = System.currentTimeMillis(),
                             sampleRate = replaySampleRate.toLong()
                         )

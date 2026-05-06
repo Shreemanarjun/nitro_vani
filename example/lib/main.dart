@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -411,13 +412,42 @@ class _RecordingsCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              replayPath.split('/').last,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w500,
-                                fontSize: 13,
-                              ),
-                              overflow: TextOverflow.ellipsis,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  replayPath.split('/').last,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w500,
+                                    fontSize: 13,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                StreamBuilder<Duration>(
+                                  stream: ctrl.positionStream,
+                                  builder: (ctx, snap) {
+                                    final pos = snap.data ?? Duration.zero;
+                                    return StreamBuilder<Duration?>(
+                                      stream: ctrl.durationStream,
+                                      builder: (ctx2, snap2) {
+                                        final dur = snap2.data;
+                                        final label = dur != null
+                                            ? '${_fmt(pos)} / ${_fmt(dur)}'
+                                            : '${_fmt(pos)}';
+                                        return Text(
+                                          isReplaying ? label : 'Stopped',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: isReplaying 
+                                                ? Colors.deepPurple 
+                                                : Colors.grey,
+                                          ),
+                                        );
+                                      },
+                                    );
+                                  },
+                                ),
+                              ],
                             ),
                           ),
                           Text(
@@ -550,6 +580,12 @@ class _RecordingTile extends StatelessWidget {
       ),
     );
   }
+}
+
+String _fmt(Duration d) {
+  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$m:$s';
 }
 
 // ---------------------------------------------------------------------------

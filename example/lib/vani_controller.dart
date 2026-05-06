@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
+import 'package:just_audio/just_audio.dart';
 
 class VaniController {
   VaniController() {
@@ -30,6 +31,13 @@ class VaniController {
   final replayFilePath = signal<String?>(null);
   final replayChunksReceived = signal(0);
   final recordings = signal<List<File>>([]);
+
+  // Audio player for playback
+  final _audioPlayer = AudioPlayer();
+
+  // Player position streams
+  Stream<Duration> get positionStream => _audioPlayer.positionStream;
+  Stream<Duration?> get durationStream => _audioPlayer.durationStream;
 
   // --- Shared ---
   final selectedSampleRate = signal(16000);
@@ -159,23 +167,25 @@ class VaniController {
     isLoading.value = true;
     error.value = null;
     try {
-      replayFilePath.value = filePath;
-      replayChunksReceived.value = 0;
-      await _vani.startReplay(filePath);
+      final file = File(filePath);
+      if (!file.existsSync()) {
+        throw Exception('File not found: $filePath');
+      }
+      final size = file.lengthSync();
+      error.value = 'File: $filePath ($size bytes)';
+      
+      await _audioPlayer.setFilePath(filePath);
+      await _audioPlayer.play();
       isReplaying.value = true;
       isReplayPaused.value = false;
 
-      _replaySub = _vani.replayStream.listen(
-        (chunk) {
-          replayChunksReceived.value++;
-        },
-        onDone: () {
+      _audioPlayer.playerStateStream.listen((state) {
+        if (state.processingState == ProcessingState.completed) {
           isReplaying.value = false;
           isReplayPaused.value = false;
           replayFilePath.value = null;
-          _replaySub = null;
-        },
-      );
+        }
+      });
     } catch (e) {
       error.value = e.toString();
       replayFilePath.value = null;
@@ -185,21 +195,19 @@ class VaniController {
   }
 
   void stopReplay() {
-    _vani.stopReplay();
-    _replaySub?.cancel();
-    _replaySub = null;
+    _audioPlayer.stop();
     isReplaying.value = false;
     isReplayPaused.value = false;
     replayFilePath.value = null;
   }
 
   void pauseReplay() {
-    _vani.pauseReplay();
+    _audioPlayer.pause();
     isReplayPaused.value = true;
   }
 
   void resumeReplay() {
-    _vani.resumeReplay();
+    _audioPlayer.play();
     isReplayPaused.value = false;
   }
 
