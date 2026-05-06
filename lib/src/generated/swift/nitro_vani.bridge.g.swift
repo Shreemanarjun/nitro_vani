@@ -229,6 +229,7 @@ public func _nitro_vani_call_requestPermission() -> Int64 {
 
 @_cdecl("_nitro_vani_call_startCapture")
 public func _nitro_vani_call_startCapture(_ sampleRate: Int64, _ outputFile: UnsafePointer<CChar>?, _ dartPort: Int64) {
+    let outputFileStr = outputFile != nil ? String(cString: outputFile!) : ""
     guard let impl = NitroVaniRegistry.impl else {
         var _null = Dart_CObject()
         _null.type = Dart_CObject_kNull
@@ -236,7 +237,7 @@ public func _nitro_vani_call_startCapture(_ sampleRate: Int64, _ outputFile: Uns
         return
     }
     Task.detached {
-        try? await impl.startCapture(sampleRate: sampleRate, outputFile: outputFile)
+        try? await impl.startCapture(sampleRate: sampleRate, outputFile: outputFileStr)
         var _null = Dart_CObject()
         _null.type = Dart_CObject_kNull
         Dart_PostCObject_DL(dartPort, &_null)
