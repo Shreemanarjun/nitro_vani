@@ -59,19 +59,27 @@ NITRO_EXPORT double nitro_vani_add(double a, double b);
 NITRO_EXPORT const char* nitro_vani_get_greeting(const char* name);
 NITRO_EXPORT int64_t nitro_vani_check_permission(void);
 NITRO_EXPORT int64_t nitro_vani_request_permission(void);
-NITRO_EXPORT void nitro_vani_start_capture(int64_t sampleRate);
+NITRO_EXPORT void nitro_vani_start_capture(int64_t sampleRate, const char* outputFile, int64_t dart_port);
 NITRO_EXPORT void nitro_vani_stop_capture(void);
 NITRO_EXPORT void nitro_vani_pause_capture(void);
 NITRO_EXPORT void nitro_vani_resume_capture(void);
+NITRO_EXPORT void nitro_vani_start_replay(const char* filePath);
+NITRO_EXPORT void nitro_vani_stop_replay(void);
+NITRO_EXPORT void nitro_vani_pause_replay(void);
+NITRO_EXPORT void nitro_vani_resume_replay(void);
 
 // Properties
 NITRO_EXPORT int8_t nitro_vani_get_is_capturing(void);
+NITRO_EXPORT int8_t nitro_vani_get_is_replaying(void);
 NITRO_EXPORT int64_t nitro_vani_get_current_permission_status(void);
 
 // Streams
 // Stream<MicPermissionStatus> permissionStream
 NITRO_EXPORT void nitro_vani_register_permission_stream_stream(int64_t dart_port);
 NITRO_EXPORT void nitro_vani_release_permission_stream_stream(int64_t dart_port);
+// Stream<PcmChunk> replayStream
+NITRO_EXPORT void nitro_vani_register_replay_stream_stream(int64_t dart_port);
+NITRO_EXPORT void nitro_vani_release_replay_stream_stream(int64_t dart_port);
 // Stream<PcmChunk> pcmStream
 NITRO_EXPORT void nitro_vani_register_pcm_stream_stream(int64_t dart_port);
 NITRO_EXPORT void nitro_vani_release_pcm_stream_stream(int64_t dart_port);

@@ -3,6 +3,7 @@
 // Generated from: nitro_vani.native.dart
 import Foundation
 import Combine
+import NitroVaniCpp
 
 // --- Enums ---
 public enum MicPermissionStatus: Int64 {
@@ -145,13 +146,19 @@ public protocol HybridNitroVaniProtocol: AnyObject {
     func getGreeting(name: String) async throws -> String
     func checkPermission() async throws -> MicPermissionStatus
     func requestPermission() async throws -> MicPermissionStatus
-    func startCapture(sampleRate: Int64) async throws -> Void
+    func startCapture(sampleRate: Int64, outputFile: String?) async throws -> Void
     func stopCapture() -> Void
     func pauseCapture() -> Void
     func resumeCapture() -> Void
+    func startReplay(filePath: String) async throws -> Void
+    func stopReplay() -> Void
+    func pauseReplay() -> Void
+    func resumeReplay() -> Void
     var isCapturing: Bool { get }
+    var isReplaying: Bool { get }
     var currentPermissionStatus: MicPermissionStatus { get }
     var permissionStream: AnyPublisher<MicPermissionStatus, Never> { get }
+    var replayStream: AnyPublisher<PcmChunk, Never> { get }
     var pcmStream: AnyPublisher<PcmChunk, Never> { get }
 }
 
@@ -164,6 +171,9 @@ public class NitroVaniRegistry {
 
     // Stream: permissionStream cancellables keyed by dartPort
     public static var _permissionStreamCancellables = [Int64: AnyCancellable]()
+
+    // Stream: replayStream cancellables keyed by dartPort
+    public static var _replayStreamCancellables = [Int64: AnyCancellable]()
 
     // Stream: pcmStream cancellables keyed by dartPort
     public static var _pcmStreamCancellables = [Int64: AnyCancellable]()
@@ -218,14 +228,19 @@ public func _nitro_vani_call_requestPermission() -> Int64 {
 }
 
 @_cdecl("_nitro_vani_call_startCapture")
-public func _nitro_vani_call_startCapture(_ sampleRate: Int64) -> Void {
-    guard let impl = NitroVaniRegistry.impl else { return }
-    let sema = DispatchSemaphore(value: 0)
-    Task.detached {
-        try? await impl.startCapture(sampleRate: sampleRate)
-        sema.signal()
+public func _nitro_vani_call_startCapture(_ sampleRate: Int64, _ outputFile: UnsafePointer<CChar>?, _ dartPort: Int64) {
+    guard let impl = NitroVaniRegistry.impl else {
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
+        return
     }
-    sema.wait()
+    Task.detached {
+        try? await impl.startCapture(sampleRate: sampleRate, outputFile: outputFile)
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
+    }
 }
 
 @_cdecl("_nitro_vani_call_stopCapture")
@@ -243,9 +258,41 @@ public func _nitro_vani_call_resumeCapture() -> Void {
     NitroVaniRegistry.impl?.resumeCapture()
 }
 
+@_cdecl("_nitro_vani_call_startReplay")
+public func _nitro_vani_call_startReplay(_ filePath: UnsafePointer<CChar>?) -> Void {
+    let filePathStr = filePath.map { String(cString: $0) } ?? ""
+    guard let impl = NitroVaniRegistry.impl else { return }
+    let sema = DispatchSemaphore(value: 0)
+    Task.detached {
+        try? await impl.startReplay(filePath: filePathStr)
+        sema.signal()
+    }
+    sema.wait()
+}
+
+@_cdecl("_nitro_vani_call_stopReplay")
+public func _nitro_vani_call_stopReplay() -> Void {
+    NitroVaniRegistry.impl?.stopReplay()
+}
+
+@_cdecl("_nitro_vani_call_pauseReplay")
+public func _nitro_vani_call_pauseReplay() -> Void {
+    NitroVaniRegistry.impl?.pauseReplay()
+}
+
+@_cdecl("_nitro_vani_call_resumeReplay")
+public func _nitro_vani_call_resumeReplay() -> Void {
+    NitroVaniRegistry.impl?.resumeReplay()
+}
+
 @_cdecl("_nitro_vani_call_get_isCapturing")
 public func _nitro_vani_call_get_isCapturing() -> Int8 {
     return NitroVaniRegistry.impl?.isCapturing ?? 0
+}
+
+@_cdecl("_nitro_vani_call_get_isReplaying")
+public func _nitro_vani_call_get_isReplaying() -> Int8 {
+    return NitroVaniRegistry.impl?.isReplaying ?? 0
 }
 
 @_cdecl("_nitro_vani_call_get_currentPermissionStatus")
@@ -268,6 +315,24 @@ public func _nitro_vani_register_permissionStream_stream(
 public func _nitro_vani_release_permissionStream_stream(_ dartPort: Int64) {
     NitroVaniRegistry._permissionStreamCancellables[dartPort]?.cancel()
     NitroVaniRegistry._permissionStreamCancellables.removeValue(forKey: dartPort)
+}
+@_cdecl("_nitro_vani_register_replayStream_stream")
+public func _nitro_vani_register_replayStream_stream(
+    _ dartPort: Int64,
+    _ emitCb: @convention(c) (Int64, UnsafeMutableRawPointer?) -> Void
+) {
+    NitroVaniRegistry._replayStreamCancellables[dartPort] =
+        NitroVaniRegistry.impl?.replayStream.sink { item in
+            let ptr = UnsafeMutablePointer<PcmChunk>.allocate(capacity: 1)
+            ptr.initialize(to: item)
+            emitCb(dartPort, UnsafeMutableRawPointer(ptr))
+        }
+}
+
+@_cdecl("_nitro_vani_release_replayStream_stream")
+public func _nitro_vani_release_replayStream_stream(_ dartPort: Int64) {
+    NitroVaniRegistry._replayStreamCancellables[dartPort]?.cancel()
+    NitroVaniRegistry._replayStreamCancellables.removeValue(forKey: dartPort)
 }
 @_cdecl("_nitro_vani_register_pcmStream_stream")
 public func _nitro_vani_register_pcmStream_stream(

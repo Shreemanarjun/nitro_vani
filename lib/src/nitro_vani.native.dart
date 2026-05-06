@@ -30,18 +30,35 @@ abstract class NitroVani extends HybridObject {
   Stream<MicPermissionStatus> get permissionStream;
 
   // --- Capture ---
-  @nitroAsync
-  Future<void> startCapture(int sampleRate);
+  // [outputFile]: optional absolute path (e.g. /data/.../recording.wav).
+  //   When provided, native layer writes a WAV file alongside emitting PCM chunks.
+  //   When null, capture is live-only (no file written).
+  @nitroNativeAsync
+  Future<void> startCapture(int sampleRate, {String? outputFile});
   void stopCapture();
   void pauseCapture();
   void resumeCapture();
 
-  // --- PCM out ---
+  // --- Replay ---
+  // Plays back a previously recorded WAV file through [replayStream].
+  // Throws if the file does not exist or is not a valid WAV.
+  @nitroAsync
+  Future<void> startReplay(String filePath);
+  void stopReplay();
+  void pauseReplay();
+  void resumeReplay();
+
+  // Emits decoded PCM chunks while replaying a file.
+  @NitroStream(backpressure: Backpressure.dropLatest)
+  Stream<PcmChunk> get replayStream;
+
+  // --- PCM out (live capture) ---
   @NitroStream(backpressure: Backpressure.dropLatest)
   Stream<PcmChunk> get pcmStream;
 
   // --- State ---
   bool get isCapturing;
+  bool get isReplaying;
   MicPermissionStatus get currentPermissionStatus;
 }
 

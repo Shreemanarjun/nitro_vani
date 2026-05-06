@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
+import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
 class VaniController {
@@ -10,21 +12,35 @@ class VaniController {
 
   final _vani = plugin.NitroVani.instance;
 
-  // --- Signals (observable state) ---
+  // --- Permission ---
   final permissionStatus = signal<plugin.MicPermissionStatus>(
     plugin.MicPermissionStatus.notDetermined,
   );
+
+  // --- Capture ---
   final isCapturing = signal(false);
-  final isPaused = signal(false);
+  final isCapturepaused = signal(false);
+  final saveToFile = signal(false);
+  final recordingFilePath = signal<String?>(null);
+  final pcmChunksReceived = signal(0);
+
+  // --- Replay ---
+  final isReplaying = signal(false);
+  final isReplayPaused = signal(false);
+  final replayFilePath = signal<String?>(null);
+  final replayChunksReceived = signal(0);
+  final recordings = signal<List<File>>([]);
+
+  // --- Shared ---
+  final selectedSampleRate = signal(16000);
   final isLoading = signal(false);
   final error = signal<String?>(null);
-  final pcmChunksReceived = signal(0);
-  final lastChunkTimestampMs = signal<int?>(null);
-  final selectedSampleRate = signal(16000);
 
-  // --- Stream subscriptions ---
+  // --- Internals ---
   StreamSubscription<plugin.MicPermissionStatus>? _permSub;
   StreamSubscription<plugin.PcmChunk>? _pcmSub;
+  StreamSubscription<plugin.PcmChunk>? _replaySub;
+  Directory? _recordingsDir;
 
   void _init() async {
     try {
@@ -33,6 +49,27 @@ class VaniController {
     _permSub = _vani.permissionStream.listen((s) {
       permissionStatus.value = s;
     });
+    _recordingsDir = await _getRecordingsDir();
+    await refreshRecordings();
+  }
+
+  Future<Directory> _getRecordingsDir() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/recordings');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  Future<void> refreshRecordings() async {
+    final dir = _recordingsDir;
+    if (dir == null) return;
+    final files = dir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.wav'))
+        .toList()
+      ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    recordings.value = files;
   }
 
   // --- Permission ---
@@ -67,39 +104,109 @@ class VaniController {
     isLoading.value = true;
     error.value = null;
     try {
-      await _vani.startCapture(selectedSampleRate.value);
+      String? filePath;
+      if (saveToFile.value) {
+        final dir = _recordingsDir ?? await _getRecordingsDir();
+        final ts = DateTime.now().millisecondsSinceEpoch;
+        filePath = '${dir.path}/recording_$ts.wav';
+        recordingFilePath.value = filePath;
+      }
+
+      await _vani.startCapture(
+        selectedSampleRate.value,
+        outputFile: filePath,
+      );
       isCapturing.value = true;
-      isPaused.value = false;
+      isCapturepaused.value = false;
       pcmChunksReceived.value = 0;
-      lastChunkTimestampMs.value = null;
 
       _pcmSub = _vani.pcmStream.listen((chunk) {
         pcmChunksReceived.value++;
-        lastChunkTimestampMs.value = chunk.timestampMs;
       });
     } catch (e) {
       error.value = e.toString();
+      recordingFilePath.value = null;
     } finally {
       isLoading.value = false;
     }
   }
 
-  void stopCapture() {
+  Future<void> stopCapture() async {
     _vani.stopCapture();
     _pcmSub?.cancel();
     _pcmSub = null;
     isCapturing.value = false;
-    isPaused.value = false;
+    isCapturepaused.value = false;
+    if (saveToFile.value && recordingFilePath.value != null) {
+      recordingFilePath.value = null;
+      await refreshRecordings();
+    }
   }
 
   void pauseCapture() {
     _vani.pauseCapture();
-    isPaused.value = true;
+    isCapturepaused.value = true;
   }
 
   void resumeCapture() {
     _vani.resumeCapture();
-    isPaused.value = false;
+    isCapturepaused.value = false;
+  }
+
+  // --- Replay ---
+
+  Future<void> startReplay(String filePath) async {
+    isLoading.value = true;
+    error.value = null;
+    try {
+      replayFilePath.value = filePath;
+      replayChunksReceived.value = 0;
+      await _vani.startReplay(filePath);
+      isReplaying.value = true;
+      isReplayPaused.value = false;
+
+      _replaySub = _vani.replayStream.listen(
+        (chunk) {
+          replayChunksReceived.value++;
+        },
+        onDone: () {
+          isReplaying.value = false;
+          isReplayPaused.value = false;
+          replayFilePath.value = null;
+          _replaySub = null;
+        },
+      );
+    } catch (e) {
+      error.value = e.toString();
+      replayFilePath.value = null;
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  void stopReplay() {
+    _vani.stopReplay();
+    _replaySub?.cancel();
+    _replaySub = null;
+    isReplaying.value = false;
+    isReplayPaused.value = false;
+    replayFilePath.value = null;
+  }
+
+  void pauseReplay() {
+    _vani.pauseReplay();
+    isReplayPaused.value = true;
+  }
+
+  void resumeReplay() {
+    _vani.resumeReplay();
+    isReplayPaused.value = false;
+  }
+
+  Future<void> deleteRecording(File file) async {
+    if (isReplaying.value && replayFilePath.value == file.path) stopReplay();
+    await file.delete();
+    await refreshRecordings();
   }
 
   // --- Lifecycle ---
@@ -107,13 +214,20 @@ class VaniController {
   void dispose() {
     _permSub?.cancel();
     _pcmSub?.cancel();
+    _replaySub?.cancel();
     permissionStatus.dispose();
     isCapturing.dispose();
-    isPaused.dispose();
+    isCapturepaused.dispose();
+    saveToFile.dispose();
+    recordingFilePath.dispose();
+    pcmChunksReceived.dispose();
+    isReplaying.dispose();
+    isReplayPaused.dispose();
+    replayFilePath.dispose();
+    replayChunksReceived.dispose();
+    recordings.dispose();
+    selectedSampleRate.dispose();
     isLoading.dispose();
     error.dispose();
-    pcmChunksReceived.dispose();
-    lastChunkTimestampMs.dispose();
-    selectedSampleRate.dispose();
   }
 }

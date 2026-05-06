@@ -13,11 +13,16 @@ public:
     MOCK_METHOD(std::string, getGreeting, (const std::string& name), (override));
     MOCK_METHOD(MicPermissionStatus, checkPermission, (), (override));
     MOCK_METHOD(MicPermissionStatus, requestPermission, (), (override));
-    MOCK_METHOD(void, startCapture, (int64_t sampleRate), (override));
+    MOCK_METHOD(void, startCapture, (int64_t sampleRate, const std::string& outputFile), (override));
     MOCK_METHOD(void, stopCapture, (), (override));
     MOCK_METHOD(void, pauseCapture, (), (override));
     MOCK_METHOD(void, resumeCapture, (), (override));
+    MOCK_METHOD(void, startReplay, (const std::string& filePath), (override));
+    MOCK_METHOD(void, stopReplay, (), (override));
+    MOCK_METHOD(void, pauseReplay, (), (override));
+    MOCK_METHOD(void, resumeReplay, (), (override));
     MOCK_METHOD(bool, get_isCapturing, (), (const, override));
+    MOCK_METHOD(bool, get_isReplaying, (), (const, override));
     MOCK_METHOD(MicPermissionStatus, get_currentPermissionStatus, (), (const, override));
 };
 

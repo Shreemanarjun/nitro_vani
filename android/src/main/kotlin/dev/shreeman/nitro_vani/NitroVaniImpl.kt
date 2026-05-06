@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import nitro.nitro_vani_module.HybridNitroVaniSpec
 import nitro.nitro_vani_module.MicPermissionStatus
 import nitro.nitro_vani_module.PcmChunk
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -26,9 +28,12 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
 
     companion object {
         private const val RECORD_AUDIO_REQUEST_CODE = 100
+        private const val WAV_HEADER_SIZE = 44
     }
 
-    // --- Permission ---
+    // -------------------------------------------------------------------------
+    // Permission
+    // -------------------------------------------------------------------------
 
     private var pendingPermissionRequest: CompletableDeferred<MicPermissionStatus>? = null
 
@@ -36,24 +41,6 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         replay = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-
-    // --- Audio capture ---
-
-    private var audioRecord: AudioRecord? = null
-    private var captureThread: Thread? = null
-    @Volatile private var _isCapturing = false
-    @Volatile private var _isPaused = false
-
-    private val _pcmFlow = MutableSharedFlow<PcmChunk>(
-        extraBufferCapacity = 64,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
-    )
-
-    // --- HybridNitroVaniSpec ---
-
-    override fun add(a: Double, b: Double): Double = a + b
-
-    override suspend fun getGreeting(name: String): String = "Hello, $name!"
 
     override suspend fun checkPermission(): MicPermissionStatus = currentPermissionStatus
 
@@ -67,7 +54,7 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         return deferred.await()
     }
 
-    /** Called by NitroVaniPlugin when the system permission dialog resolves. */
+    /** Called by [NitroVaniPlugin] when the system permission dialog resolves. */
     fun onPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
         if (requestCode != RECORD_AUDIO_REQUEST_CODE) return false
         val status = if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
@@ -80,77 +67,6 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         pendingPermissionRequest = null
         return true
     }
-
-    override suspend fun startCapture(sampleRate: Long) {
-        if (_isCapturing) return
-
-        val rate = sampleRate.toInt()
-        val minBufferSize = AudioRecord.getMinBufferSize(
-            rate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        check(minBufferSize > 0) { "Invalid sample rate or unsupported hardware (bufferSize=$minBufferSize)" }
-
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            rate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBufferSize * 4
-        )
-        check(record.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialize" }
-
-        record.startRecording()
-        audioRecord = record
-        _isCapturing = true
-        _isPaused = false
-
-        val readBuffer = ShortArray(minBufferSize / 2)
-        captureThread = Thread {
-            while (_isCapturing) {
-                if (_isPaused) {
-                    Thread.sleep(10)
-                    continue
-                }
-                val samplesRead = record.read(readBuffer, 0, readBuffer.size)
-                if (samplesRead > 0) {
-                    val byteBuffer = ByteBuffer
-                        .allocateDirect(samplesRead * 2)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                    byteBuffer.asShortBuffer().put(readBuffer, 0, samplesRead)
-                    byteBuffer.rewind()
-                    _pcmFlow.tryEmit(
-                        PcmChunk(
-                            pcmData = byteBuffer,
-                            timestampMs = System.currentTimeMillis(),
-                            sampleRate = sampleRate
-                        )
-                    )
-                }
-            }
-        }.also { it.start() }
-    }
-
-    override fun stopCapture() {
-        _isCapturing = false
-        _isPaused = false
-        audioRecord?.stop()
-        audioRecord?.release()
-        audioRecord = null
-        captureThread = null
-    }
-
-    override fun pauseCapture() {
-        if (_isCapturing) _isPaused = true
-    }
-
-    override fun resumeCapture() {
-        _isPaused = false
-    }
-
-    override val isCapturing: Boolean
-        get() = _isCapturing
 
     override val currentPermissionStatus: MicPermissionStatus
         get() {
@@ -169,6 +85,305 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
     override val permissionStream: Flow<MicPermissionStatus>
         get() = _permissionFlow
 
+    // -------------------------------------------------------------------------
+    // Capture
+    // -------------------------------------------------------------------------
+
+    private var audioRecord: AudioRecord? = null
+    private var captureThread: Thread? = null
+    @Volatile private var _isCapturing = false
+    @Volatile private var _isCapturePaused = false
+
+    // WAV file state (non-null only while recording to a file)
+    private var wavWriter: RandomAccessFile? = null
+    private var wavDataBytes = 0L
+    private var captureSampleRate = 0L
+
+    private val _pcmFlow = MutableSharedFlow<PcmChunk>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    /**
+     * Starts microphone capture at [sampleRate] Hz.
+     * When [outputFile] is non-empty, raw PCM is also written to a WAV file at that path.
+     * An empty string means live-only (no file written).
+     */
+    override suspend fun startCapture(sampleRate: Long, outputFile: String?) {
+        if (_isCapturing) return
+
+        val rate = sampleRate.toInt()
+        val minBufferSize = AudioRecord.getMinBufferSize(
+            rate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        check(minBufferSize > 0) { "Unsupported sample rate or hardware (bufferSize=$minBufferSize)" }
+
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            rate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBufferSize * 4
+        )
+        check(record.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialize" }
+
+        // Open WAV writer when a path is provided
+        if (!outputFile.isNullOrEmpty()) {
+            val raf = RandomAccessFile(File(outputFile), "rw").also { it.setLength(0) }
+            writeWavHeader(raf, rate, dataBytes = 0) // placeholder sizes, patched on stop
+            wavWriter = raf
+            wavDataBytes = 0L
+            captureSampleRate = sampleRate
+        }
+
+        record.startRecording()
+        audioRecord = record
+        _isCapturing = true
+        _isCapturePaused = false
+
+        val readBuffer = ShortArray(minBufferSize / 2)
+        captureThread = Thread {
+            while (_isCapturing) {
+                if (_isCapturePaused) {
+                    Thread.sleep(10)
+                    continue
+                }
+                val samplesRead = record.read(readBuffer, 0, readBuffer.size)
+                if (samplesRead <= 0) continue
+
+                // Direct buffer — GetDirectBufferAddress returns a stable native pointer
+                // for the C++ zero-copy bridge. The Dart side consumes the chunk before
+                // the next one arrives (flow is DROP_OLDEST), so the GC window is safe.
+                val directBuf = ByteBuffer.allocateDirect(samplesRead * 2)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                directBuf.asShortBuffer().put(readBuffer, 0, samplesRead)
+                directBuf.rewind()
+
+                // Write raw PCM to WAV file
+                wavWriter?.let { raf ->
+                    val pcmBytes = ByteArray(samplesRead * 2)
+                    directBuf.get(pcmBytes)
+                    directBuf.rewind()
+                    raf.write(pcmBytes)
+                    wavDataBytes += pcmBytes.size
+                }
+
+                _pcmFlow.tryEmit(
+                    PcmChunk(
+                        pcmData = directBuf,
+                        timestampMs = System.currentTimeMillis(),
+                        sampleRate = sampleRate
+                    )
+                )
+            }
+        }.also { it.start() }
+    }
+
+    override fun stopCapture() {
+        _isCapturing = false
+        _isCapturePaused = false
+        audioRecord?.stop()
+        audioRecord?.release()
+        audioRecord = null
+        captureThread = null
+
+        // Patch WAV header with final sizes and close
+        wavWriter?.let { raf ->
+            finalizeWavHeader(raf, captureSampleRate.toInt(), wavDataBytes)
+            raf.close()
+        }
+        wavWriter = null
+        wavDataBytes = 0L
+    }
+
+    override fun pauseCapture() {
+        if (_isCapturing) _isCapturePaused = true
+    }
+
+    override fun resumeCapture() {
+        _isCapturePaused = false
+    }
+
+    override val isCapturing: Boolean
+        get() = _isCapturing
+
     override val pcmStream: Flow<PcmChunk>
         get() = _pcmFlow
+
+    // -------------------------------------------------------------------------
+    // Replay
+    // -------------------------------------------------------------------------
+
+    private var replayThread: Thread? = null
+    @Volatile private var _isReplaying = false
+    @Volatile private var _isReplayPaused = false
+
+    private val _replayFlow = MutableSharedFlow<PcmChunk>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    /**
+     * Reads [filePath] as a WAV file and emits decoded PCM chunks through [replayStream]
+     * at the natural playback rate (100 ms chunks with matching sleep).
+     */
+    override suspend fun startReplay(filePath: String) {
+        if (_isReplaying) return
+
+        val file = File(filePath)
+        check(file.exists()) { "Replay file not found: $filePath" }
+
+        val raf = RandomAccessFile(file, "r")
+        val header = readWavHeader(raf) // advances RAF past the 44-byte header
+        val replaySampleRate = header.sampleRate
+        // 100 ms of mono 16-bit PCM
+        val chunkBytes = (replaySampleRate / 10) * 2
+        val sleepMs = 100L
+
+        _isReplaying = true
+        _isReplayPaused = false
+
+        replayThread = Thread {
+            try {
+                val buf = ByteArray(chunkBytes)
+                while (_isReplaying) {
+                    if (_isReplayPaused) {
+                        Thread.sleep(10)
+                        continue
+                    }
+                    val read = raf.read(buf)
+                    if (read <= 0) break // EOF
+
+                    // Heap buffer — same reasoning as capture path (avoids GC/JNI race)
+                    val pcmBytes = buf.copyOfRange(0, read)
+                    _replayFlow.tryEmit(
+                        PcmChunk(
+                            pcmData = ByteBuffer.wrap(pcmBytes),
+                            timestampMs = System.currentTimeMillis(),
+                            sampleRate = replaySampleRate.toLong()
+                        )
+                    )
+                    Thread.sleep(sleepMs)
+                }
+            } finally {
+                raf.close()
+                _isReplaying = false
+                _isReplayPaused = false
+                replayThread = null
+            }
+        }.also { it.start() }
+    }
+
+    override fun stopReplay() {
+        _isReplaying = false
+        _isReplayPaused = false
+        replayThread = null
+    }
+
+    override fun pauseReplay() {
+        if (_isReplaying) _isReplayPaused = true
+    }
+
+    override fun resumeReplay() {
+        _isReplayPaused = false
+    }
+
+    override val isReplaying: Boolean
+        get() = _isReplaying
+
+    override val replayStream: Flow<PcmChunk>
+        get() = _replayFlow
+
+    // -------------------------------------------------------------------------
+    // Misc
+    // -------------------------------------------------------------------------
+
+    override fun add(a: Double, b: Double): Double = a + b
+
+    override suspend fun getGreeting(name: String): String = "Hello, $name!"
+
+    // -------------------------------------------------------------------------
+    // WAV helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Writes a standard 44-byte PCM WAV header at the current position in [raf].
+     * Call with [dataBytes] = 0 as a placeholder, then call [finalizeWavHeader] on stop.
+     */
+    private fun writeWavHeader(raf: RandomAccessFile, sampleRate: Int, dataBytes: Long) {
+        val byteRate = sampleRate * 2 // mono, 16-bit → sampleRate * 1ch * 2 bytes
+        raf.seek(0)
+        raf.writeBytes("RIFF")
+        raf.writeIntLE((dataBytes + WAV_HEADER_SIZE - 8).toInt()) // ChunkSize
+        raf.writeBytes("WAVE")
+        raf.writeBytes("fmt ")
+        raf.writeIntLE(16)           // Subchunk1Size — PCM
+        raf.writeShortLE(1)          // AudioFormat   — 1 = PCM
+        raf.writeShortLE(1)          // NumChannels   — mono
+        raf.writeIntLE(sampleRate)
+        raf.writeIntLE(byteRate)
+        raf.writeShortLE(2)          // BlockAlign    — 2 bytes/frame
+        raf.writeShortLE(16)         // BitsPerSample
+        raf.writeBytes("data")
+        raf.writeIntLE(dataBytes.toInt()) // Subchunk2Size
+    }
+
+    /** Seeks back to offset 0 and rewrites the header with the final [dataBytes] count. */
+    private fun finalizeWavHeader(raf: RandomAccessFile, sampleRate: Int, dataBytes: Long) =
+        writeWavHeader(raf, sampleRate, dataBytes)
+
+    private data class WavHeader(val sampleRate: Int, val numChannels: Int, val bitsPerSample: Int)
+
+    /**
+     * Parses the 44-byte WAV header from [raf] and leaves the read cursor at the first
+     * PCM data byte. Throws [IllegalStateException] for unsupported formats.
+     */
+    private fun readWavHeader(raf: RandomAccessFile): WavHeader {
+        raf.seek(0)
+        check(raf.readTag(4) == "RIFF") { "Not a RIFF file" }
+        raf.skipBytes(4) // ChunkSize
+        check(raf.readTag(4) == "WAVE") { "Not a WAVE file" }
+        check(raf.readTag(4) == "fmt ") { "Missing fmt chunk" }
+        val subchunk1Size = raf.readIntLE()
+        val audioFormat = raf.readShortLE()
+        check(audioFormat == 1) { "Only uncompressed PCM is supported (format=$audioFormat)" }
+        val numChannels = raf.readShortLE()
+        val sampleRate = raf.readIntLE()
+        raf.skipBytes(6) // ByteRate + BlockAlign
+        val bitsPerSample = raf.readShortLE()
+        if (subchunk1Size > 16) raf.skipBytes(subchunk1Size - 16) // extra fmt bytes
+        check(raf.readTag(4) == "data") { "Missing data chunk" }
+        raf.skipBytes(4) // Subchunk2Size — we read to EOF instead
+        return WavHeader(sampleRate, numChannels, bitsPerSample)
+    }
 }
+
+// -------------------------------------------------------------------------
+// RandomAccessFile little-endian extensions
+// -------------------------------------------------------------------------
+
+private fun RandomAccessFile.writeIntLE(value: Int) {
+    write(value and 0xFF)
+    write((value ushr 8) and 0xFF)
+    write((value ushr 16) and 0xFF)
+    write((value ushr 24) and 0xFF)
+}
+
+private fun RandomAccessFile.writeShortLE(value: Int) {
+    write(value and 0xFF)
+    write((value ushr 8) and 0xFF)
+}
+
+private fun RandomAccessFile.readIntLE(): Int =
+    (read() and 0xFF) or
+    ((read() and 0xFF) shl 8) or
+    ((read() and 0xFF) shl 16) or
+    ((read() and 0xFF) shl 24)
+
+private fun RandomAccessFile.readShortLE(): Int =
+    (read() and 0xFF) or ((read() and 0xFF) shl 8)
+
+private fun RandomAccessFile.readTag(len: Int): String =
+    ByteArray(len).also { readFully(it) }.toString(Charsets.US_ASCII)

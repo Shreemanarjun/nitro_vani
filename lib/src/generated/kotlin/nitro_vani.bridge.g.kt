@@ -67,13 +67,19 @@ interface HybridNitroVaniSpec {
     suspend fun getGreeting(name: String): String
     suspend fun checkPermission(): MicPermissionStatus
     suspend fun requestPermission(): MicPermissionStatus
-    suspend fun startCapture(sampleRate: Long): Unit
+    suspend fun startCapture(sampleRate: Long, outputFile: String?): Unit
     fun stopCapture(): Unit
     fun pauseCapture(): Unit
     fun resumeCapture(): Unit
+    suspend fun startReplay(filePath: String): Unit
+    fun stopReplay(): Unit
+    fun pauseReplay(): Unit
+    fun resumeReplay(): Unit
     val isCapturing: Boolean
+    val isReplaying: Boolean
     val currentPermissionStatus: MicPermissionStatus
     val permissionStream: Flow<MicPermissionStatus>
+    val replayStream: Flow<PcmChunk>
     val pcmStream: Flow<PcmChunk>
 }
 
@@ -88,6 +94,13 @@ object NitroVaniJniBridge {
         implementation = impl
         initialize(this::class.java)
     }
+
+    // @NitroNativeAsync helpers — post primitive results via Dart_PostCObject_DL.
+    @JvmStatic external fun postNullToPort(dartPort: Long)
+    @JvmStatic external fun postInt64ToPort(dartPort: Long, value: Long)
+    @JvmStatic external fun postDoubleToPort(dartPort: Long, value: Double)
+    @JvmStatic external fun postBoolToPort(dartPort: Long, value: Boolean)
+    @JvmStatic external fun postStringToPort(dartPort: Long, value: String)
 
     @JvmStatic fun add_call(a: Double, b: Double): Double {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
@@ -107,11 +120,15 @@ object NitroVaniJniBridge {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
         return _asyncExecutor.submit(java.util.concurrent.Callable { runBlocking { impl.requestPermission() } }).get().nativeValue
     }
-    @JvmStatic fun startCapture_call(sampleRate: Long): Unit {
-        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
-        return _asyncExecutor.submit(java.util.concurrent.Callable {
-            runBlocking { impl.startCapture(sampleRate) }
-        }).get()
+    @JvmStatic fun startCapture_call(sampleRate: Long, outputFile: String?, dartPort: Long) {
+        val impl = implementation ?: run {
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            runBlocking { impl.startCapture(sampleRate, outputFile) }
+            postNullToPort(dartPort)
+        }
     }
     @JvmStatic fun stopCapture_call(): Unit {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
@@ -125,9 +142,31 @@ object NitroVaniJniBridge {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
         impl.resumeCapture()
     }
+    @JvmStatic fun startReplay_call(filePath: String): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return _asyncExecutor.submit(java.util.concurrent.Callable {
+            runBlocking { impl.startReplay(filePath) }
+        }).get()
+    }
+    @JvmStatic fun stopReplay_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.stopReplay()
+    }
+    @JvmStatic fun pauseReplay_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.pauseReplay()
+    }
+    @JvmStatic fun resumeReplay_call(): Unit {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        impl.resumeReplay()
+    }
     @JvmStatic fun nitro_vani_get_is_capturing_call(): Boolean {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
         return impl.isCapturing
+    }
+    @JvmStatic fun nitro_vani_get_is_replaying_call(): Boolean {
+        val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
+        return impl.isReplaying
     }
     @JvmStatic fun nitro_vani_get_current_permission_status_call(): Long {
         val impl = implementation ?: throw IllegalStateException("NitroVani not registered")
@@ -147,6 +186,19 @@ object NitroVaniJniBridge {
     }
     @JvmStatic fun nitro_vani_release_permission_stream_stream_call(dartPort: Long) {
         _streamJobs.remove(Pair("permissionStream", dartPort))?.cancel()
+    }
+    @JvmStatic external fun emit_replayStream(dartPort: Long, item: PcmChunk): Unit
+
+    @JvmStatic fun nitro_vani_register_replay_stream_stream_call(dartPort: Long) {
+        val impl = implementation ?: return
+        _streamJobs[Pair("replayStream", dartPort)] = CoroutineScope(Dispatchers.Default).launch {
+            impl.replayStream.collect { item -> 
+                emit_replayStream(dartPort, item)
+            }
+        }
+    }
+    @JvmStatic fun nitro_vani_release_replay_stream_stream_call(dartPort: Long) {
+        _streamJobs.remove(Pair("replayStream", dartPort))?.cancel()
     }
     @JvmStatic external fun emit_pcmStream(dartPort: Long, item: PcmChunk): Unit
 

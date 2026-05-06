@@ -149,10 +149,11 @@ class _NitroVaniImpl extends NitroVani {
       .lookupFunction<Int64 Function(), int Function()>(
         'nitro_vani_request_permission',
       );
-  late final void Function(int) _startCapturePtr = _dylib
-      .lookupFunction<Void Function(Int64), void Function(int)>(
-        'nitro_vani_start_capture',
-      );
+  late final void Function(int, Pointer<Utf8>, int) _startCapturePtr = _dylib
+      .lookupFunction<
+        Void Function(Int64, Pointer<Utf8>, Int64),
+        void Function(int, Pointer<Utf8>, int)
+      >('nitro_vani_start_capture');
   late final void Function() _stopCapturePtr = _dylib
       .lookup<NativeFunction<Void Function()>>('nitro_vani_stop_capture')
       .asFunction<void Function()>(isLeaf: true);
@@ -162,8 +163,25 @@ class _NitroVaniImpl extends NitroVani {
   late final void Function() _resumeCapturePtr = _dylib
       .lookup<NativeFunction<Void Function()>>('nitro_vani_resume_capture')
       .asFunction<void Function()>(isLeaf: true);
+  late final void Function(Pointer<Utf8>) _startReplayPtr = _dylib
+      .lookupFunction<
+        Void Function(Pointer<Utf8>),
+        void Function(Pointer<Utf8>)
+      >('nitro_vani_start_replay');
+  late final void Function() _stopReplayPtr = _dylib
+      .lookup<NativeFunction<Void Function()>>('nitro_vani_stop_replay')
+      .asFunction<void Function()>(isLeaf: true);
+  late final void Function() _pauseReplayPtr = _dylib
+      .lookup<NativeFunction<Void Function()>>('nitro_vani_pause_replay')
+      .asFunction<void Function()>(isLeaf: true);
+  late final void Function() _resumeReplayPtr = _dylib
+      .lookup<NativeFunction<Void Function()>>('nitro_vani_resume_replay')
+      .asFunction<void Function()>(isLeaf: true);
   late final int Function() _getIsCapturingPtr = _dylib
       .lookup<NativeFunction<Int8 Function()>>('nitro_vani_get_is_capturing')
+      .asFunction<int Function()>(isLeaf: true);
+  late final int Function() _getIsReplayingPtr = _dylib
+      .lookup<NativeFunction<Int8 Function()>>('nitro_vani_get_is_replaying')
       .asFunction<int Function()>(isLeaf: true);
   late final int Function() _getCurrentPermissionStatusPtr = _dylib
       .lookup<NativeFunction<Int64 Function()>>(
@@ -177,6 +195,14 @@ class _NitroVaniImpl extends NitroVani {
   late final void Function(int) _releasePermissionStreamPtr = _dylib
       .lookupFunction<Void Function(Int64), void Function(int)>(
         'nitro_vani_release_permission_stream_stream',
+      );
+  late final void Function(int) _registerReplayStreamPtr = _dylib
+      .lookupFunction<Void Function(Int64), void Function(int)>(
+        'nitro_vani_register_replay_stream_stream',
+      );
+  late final void Function(int) _releaseReplayStreamPtr = _dylib
+      .lookupFunction<Void Function(Int64), void Function(int)>(
+        'nitro_vani_release_replay_stream_stream',
       );
   late final void Function(int) _registerPcmStreamPtr = _dylib
       .lookupFunction<Void Function(Int64), void Function(int)>(
@@ -266,16 +292,24 @@ class _NitroVaniImpl extends NitroVani {
   }
 
   @override
-  Future<void> startCapture(int sampleRate) async {
+  Future<void> startCapture(int sampleRate, {String? outputFile}) {
     checkDisposed();
-    final res = await NitroRuntime.callAsync<void>(
-      _startCapturePtr,
-      [sampleRate],
-      getError: _getErrorNativePtr,
-      clearError: _clearErrorNativePtr,
-      methodName: 'startCapture',
-    );
-    return res;
+    final arena = Arena();
+    try {
+      return NitroRuntime.openNativeAsync<void>(
+        call: (port) => _startCapturePtr(
+          sampleRate,
+          outputFile != null
+              ? outputFile.toNativeUtf8(allocator: arena)
+              : nullptr,
+          port,
+        ),
+        unpack: (_) {},
+        methodName: 'startCapture',
+      );
+    } finally {
+      arena.releaseAll();
+    }
   }
 
   @override
@@ -306,6 +340,51 @@ class _NitroVaniImpl extends NitroVani {
   }
 
   @override
+  Future<void> startReplay(String filePath) async {
+    checkDisposed();
+    final arena = Arena();
+    try {
+      final res = await NitroRuntime.callAsync<void>(
+        _startReplayPtr,
+        [filePath.toNativeUtf8(allocator: arena)],
+        getError: _getErrorNativePtr,
+        clearError: _clearErrorNativePtr,
+        methodName: 'startReplay',
+      );
+      return res;
+    } finally {
+      arena.releaseAll();
+    }
+  }
+
+  @override
+  void stopReplay() {
+    checkDisposed();
+    NitroRuntime.callSync<void>(() {
+      _stopReplayPtr();
+      NitroRuntime.checkError(_getErrorPtr, _clearErrorPtr);
+    }, methodName: 'stopReplay');
+  }
+
+  @override
+  void pauseReplay() {
+    checkDisposed();
+    NitroRuntime.callSync<void>(() {
+      _pauseReplayPtr();
+      NitroRuntime.checkError(_getErrorPtr, _clearErrorPtr);
+    }, methodName: 'pauseReplay');
+  }
+
+  @override
+  void resumeReplay() {
+    checkDisposed();
+    NitroRuntime.callSync<void>(() {
+      _resumeReplayPtr();
+      NitroRuntime.checkError(_getErrorPtr, _clearErrorPtr);
+    }, methodName: 'resumeReplay');
+  }
+
+  @override
   bool get isCapturing {
     checkDisposed();
     return NitroRuntime.callSync(() {
@@ -313,6 +392,16 @@ class _NitroVaniImpl extends NitroVani {
       NitroRuntime.checkError(_getErrorPtr, _clearErrorPtr);
       return res != 0;
     }, methodName: 'get isCapturing');
+  }
+
+  @override
+  bool get isReplaying {
+    checkDisposed();
+    return NitroRuntime.callSync(() {
+      final res = _getIsReplayingPtr();
+      NitroRuntime.checkError(_getErrorPtr, _clearErrorPtr);
+      return res != 0;
+    }, methodName: 'get isReplaying');
   }
 
   @override
@@ -333,6 +422,24 @@ class _NitroVaniImpl extends NitroVani {
       unpack: (message) => message as MicPermissionStatus,
       release: (port) => _releasePermissionStreamPtr(port),
       backpressure: Backpressure.block,
+    );
+  }
+
+  @override
+  Stream<PcmChunk> get replayStream {
+    checkDisposed();
+    return NitroRuntime.openStream<PcmChunkProxy>(
+      register: (port) => _registerReplayStreamPtr(port),
+      unpack: (message) {
+        if (message == null) {
+          throw StateError(
+            'Received null event on non-nullable stream replayStream',
+          );
+        }
+        return PcmChunkProxy(Pointer<PcmChunkFfi>.fromAddress(message as int));
+      },
+      release: (port) => _releaseReplayStreamPtr(port),
+      backpressure: Backpressure.dropLatest,
     );
   }
 
