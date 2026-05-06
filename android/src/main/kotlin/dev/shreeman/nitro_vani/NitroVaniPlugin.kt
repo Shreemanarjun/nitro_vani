@@ -3,9 +3,10 @@ package dev.shreeman.nitro_vani
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.PluginRegistry
 import nitro.nitro_vani_module.NitroVaniJniBridge
 
-class NitroVaniPlugin : FlutterPlugin, ActivityAware {
+class NitroVaniPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermissionsResultListener {
 
     private var impl: NitroVaniImpl? = null
 
@@ -24,6 +25,7 @@ class NitroVaniPlugin : FlutterPlugin, ActivityAware {
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         impl?.activity = binding.activity
+        binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
@@ -32,9 +34,14 @@ class NitroVaniPlugin : FlutterPlugin, ActivityAware {
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         impl?.activity = binding.activity
+        binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivity() {
         impl?.activity = null
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
+        return impl?.onPermissionResult(requestCode, grantResults) ?: false
     }
 }
