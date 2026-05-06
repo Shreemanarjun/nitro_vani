@@ -39,7 +39,7 @@ abstract class NitroVani extends HybridObject {
   void pauseCapture();
   void resumeCapture();
 
-  // --- Replay ---
+// --- Replay ---
   // Plays back a previously recorded WAV file through [replayStream].
   // Throws if the file does not exist or is not a valid WAV.
   @nitroAsync

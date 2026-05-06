@@ -419,7 +419,7 @@ class _NitroVaniImpl extends NitroVani {
     checkDisposed();
     return NitroRuntime.openStream<MicPermissionStatus>(
       register: (port) => _registerPermissionStreamPtr(port),
-      unpack: (message) => message as MicPermissionStatus,
+      unpack: (message) => (message as int).toMicPermissionStatus(),
       release: (port) => _releasePermissionStreamPtr(port),
       backpressure: Backpressure.block,
     );

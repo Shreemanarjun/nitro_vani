@@ -265,7 +265,7 @@ packages:
     source: hosted
     version: "0.17.6"
   nitro:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: nitro
       sha256: "18b42a14076340289e9c716f222e506ce4e347e4d8ee63f3736b0e9d84f5aebc"

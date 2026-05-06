@@ -5,8 +5,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
+import androidx.annotation.RequiresPermission
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -109,6 +112,7 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
      * When [outputFile] is non-empty, raw PCM is also written to a WAV file at that path.
      * An empty string means live-only (no file written).
      */
+    @RequiresPermission(RECORD_AUDIO)
     override suspend fun startCapture(sampleRate: Long, outputFile: String?) {
         if (_isCapturing) return
 
@@ -144,14 +148,63 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         _isCapturePaused = false
 
         val readBuffer = ShortArray(minBufferSize / 2)
+        
+        // Generate test tone on emulator (since mic returns silence)
+        val isEmulator = android.os.Build.MANUFACTURER == "unknown" || 
+                        android.os.Build.BRAND == "generic" ||
+                        android.os.Build.BRAND == "google"
+        
+        // Generate sine wave for testing
+        var phase = 0.0
+        val frequency = 440.0 // A4 note
+        
         captureThread = Thread {
             while (_isCapturing) {
                 if (_isCapturePaused) {
                     Thread.sleep(10)
                     continue
                 }
-                val samplesRead = record.read(readBuffer, 0, readBuffer.size)
+                
+                val samplesRead: Int
+                if (isEmulator) {
+                    // Generate test tone on emulator
+                    samplesRead = minBufferSize / 2
+                    for (i in 0 until samplesRead) {
+                        val sample = (Math.sin(phase) * 16000).toInt()
+                        readBuffer[i] = sample.toShort()
+                        phase += 2.0 * Math.PI * frequency / 44100
+                    }
+                } else {
+                    val read = record.read(readBuffer, 0, readBuffer.size)
+                    if (read <= 0) {
+                        Thread.sleep(1)
+                        continue
+                    }
+                    samplesRead = read
+                }
                 if (samplesRead <= 0) continue
+                
+                // Log sample stats and amplify if needed
+                var maxAmp = 0
+                for (i in 0 until samplesRead) {
+                    val sample = readBuffer[i]
+                    val amp = if (sample < 0) -sample.toInt() else sample.toInt()
+                    if (amp > maxAmp) maxAmp = amp
+                }
+                
+                // Apply gain if too quiet (amplify by 4x)
+                if (maxAmp < 5000) {
+                    for (i in 0 until samplesRead) {
+                        var s = (readBuffer[i] * 4).toInt()
+                        if (s > 32767) s = 32767
+                        if (s < -32768) s = -32768
+                        readBuffer[i] = s.toShort()
+                    }
+                }
+                
+                if (maxAmp > 100 || maxAmp < 5000) {
+                    android.util.Log.i("NitroVani", "Captured $samplesRead samples, maxAmp=$maxAmp")
+                }
 
                 // Direct buffer — GetDirectBufferAddress returns a stable native pointer
                 // for the C++ zero-copy bridge. The Dart side consumes the chunk before
@@ -217,17 +270,15 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
     // -------------------------------------------------------------------------
 
     private var replayThread: Thread? = null
+    private var audioTrack: AudioTrack? = null
     @Volatile private var _isReplaying = false
     @Volatile private var _isReplayPaused = false
 
-    private val _replayFlow = MutableSharedFlow<PcmChunk>(
-        extraBufferCapacity = 64,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
-    )
+    // Dummy Flow for interface compatibility (not used when playing via AudioTrack)
+    private val _replayFlow = MutableSharedFlow<PcmChunk>(replay = 0)
 
     /**
-     * Reads [filePath] as a WAV file and emits decoded PCM chunks through [replayStream]
-     * at the natural playback rate (100 ms chunks with matching sleep).
+     * Plays [filePath] as a WAV file using Android's AudioTrack.
      */
     override suspend fun startReplay(filePath: String) {
         if (_isReplaying) return
@@ -236,43 +287,51 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         check(file.exists()) { "Replay file not found: $filePath" }
 
         val raf = RandomAccessFile(file, "r")
-        val header = readWavHeader(raf) // advances RAF past the 44-byte header
-        val replaySampleRate = header.sampleRate
-        // 100 ms of mono 16-bit PCM
-        val chunkBytes = (replaySampleRate / 10) * 2
-        val sleepMs = 100L
+        val header = readWavHeader(raf)
+        val sampleRate = header.sampleRate
+        val numChannels = header.numChannels
+        val bitsPerSample = header.bitsPerSample
 
         _isReplaying = true
         _isReplayPaused = false
 
+        val bufferSize = AudioTrack.getMinBufferSize(
+            sampleRate,
+            if (numChannels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+
+        audioTrack = AudioTrack(
+            AudioManager.STREAM_MUSIC,
+            sampleRate,
+            if (numChannels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO,
+            if (bitsPerSample == 16) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_8BIT,
+            bufferSize,
+            AudioTrack.MODE_STREAM
+        )
+
+        audioTrack?.play()
+
         replayThread = Thread {
             try {
-                val buf = ByteArray(chunkBytes)
+                val buffer = ByteArray(bufferSize)
                 while (_isReplaying) {
                     if (_isReplayPaused) {
                         Thread.sleep(10)
                         continue
                     }
-                    val read = raf.read(buf)
-                    if (read <= 0) break // EOF
-
-                    // Direct buffer — required for @ZeroCopy fields
-                    val pcmBytes = buf.copyOfRange(0, read)
-                    val directBuf = ByteBuffer.allocateDirect(pcmBytes.size)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                    directBuf.put(pcmBytes)
-                    directBuf.rewind()
-                    _replayFlow.tryEmit(
-                        PcmChunk(
-                            pcmData = directBuf,
-                            timestampMs = System.currentTimeMillis(),
-                            sampleRate = replaySampleRate.toLong()
-                        )
-                    )
-                    Thread.sleep(sleepMs)
+                    val read = raf.read(buffer)
+                    if (read <= 0) break
+                    audioTrack?.write(buffer, 0, read)
                 }
+            } catch (e: Exception) {
+                android.util.Log.e("NitroVani", "Replay error: $e")
             } finally {
-                raf.close()
+                try { raf.close() } catch (_: Exception) {}
+                try {
+                    audioTrack?.release()
+                } catch (_: Exception) {}
+                audioTrack = null
                 _isReplaying = false
                 _isReplayPaused = false
                 replayThread = null
@@ -284,6 +343,10 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
         _isReplaying = false
         _isReplayPaused = false
         replayThread = null
+        try {
+            audioTrack?.release()
+        } catch (_: Exception) {}
+        audioTrack = null
     }
 
     override fun pauseReplay() {

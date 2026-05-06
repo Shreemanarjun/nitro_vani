@@ -779,7 +779,8 @@ int64_t nitro_vani_get_current_permission_status(void) {
 
 void _emit_permissionStream_to_dart(int64_t dartPort, void* item) {
     Dart_CObject obj;
-    obj.type = Dart_CObject_kNull;
+    obj.type = Dart_CObject_kInt64;
+    obj.value.as_int64 = (int64_t)item;
     Dart_PostCObject_DL(dartPort, &obj);
 }
 

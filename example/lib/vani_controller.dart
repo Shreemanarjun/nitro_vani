@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
-import 'package:just_audio/just_audio.dart';
 
 class VaniController {
   VaniController() {
@@ -32,13 +31,6 @@ class VaniController {
   final replayChunksReceived = signal(0);
   final recordings = signal<List<File>>([]);
 
-  // Audio player for playback
-  final _audioPlayer = AudioPlayer();
-
-  // Player position streams
-  Stream<Duration> get positionStream => _audioPlayer.positionStream;
-  Stream<Duration?> get durationStream => _audioPlayer.durationStream;
-
   // --- Shared ---
   final selectedSampleRate = signal(16000);
   final isLoading = signal(false);
@@ -57,8 +49,21 @@ class VaniController {
     _permSub = _vani.permissionStream.listen((s) {
       permissionStatus.value = s;
     });
+    // Poll for replay completion
+    _startReplayPolling();
     _recordingsDir = await _getRecordingsDir();
     await refreshRecordings();
+  }
+
+  void _startReplayPolling() {
+    Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (isReplaying.value && !_vani.isReplaying) {
+        isReplaying.value = false;
+        isReplayPaused.value = false;
+        replayFilePath.value = null;
+        print('[VaniController] replay completed (polled)');
+      }
+    });
   }
 
   Future<Directory> _getRecordingsDir() async {
@@ -172,20 +177,12 @@ class VaniController {
         throw Exception('File not found: $filePath');
       }
       final size = file.lengthSync();
-      error.value = 'File: $filePath ($size bytes)';
+      error.value = 'Playing: ${file.path.split('/').last} ($size bytes)';
       
-      await _audioPlayer.setFilePath(filePath);
-      await _audioPlayer.play();
+      await _vani.startReplay(filePath);
       isReplaying.value = true;
       isReplayPaused.value = false;
-
-      _audioPlayer.playerStateStream.listen((state) {
-        if (state.processingState == ProcessingState.completed) {
-          isReplaying.value = false;
-          isReplayPaused.value = false;
-          replayFilePath.value = null;
-        }
-      });
+      replayFilePath.value = filePath;
     } catch (e) {
       error.value = e.toString();
       replayFilePath.value = null;
@@ -195,19 +192,19 @@ class VaniController {
   }
 
   void stopReplay() {
-    _audioPlayer.stop();
+    _vani.stopReplay();
     isReplaying.value = false;
     isReplayPaused.value = false;
     replayFilePath.value = null;
   }
 
   void pauseReplay() {
-    _audioPlayer.pause();
+    _vani.pauseReplay();
     isReplayPaused.value = true;
   }
 
   void resumeReplay() {
-    _audioPlayer.play();
+    _vani.resumeReplay();
     isReplayPaused.value = false;
   }
 

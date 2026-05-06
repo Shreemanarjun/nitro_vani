@@ -189,7 +189,7 @@ public func _nitro_vani_call_add(_ a: Double, _ b: Double) -> Double {
 
 @_cdecl("_nitro_vani_call_getGreeting")
 public func _nitro_vani_call_getGreeting(_ name: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
-    let nameStr = name.map { String(cString: $0) } ?? ""
+    let nameStr = name != nil ? String(cString: name!) : ""
     guard let impl = NitroVaniRegistry.impl else { return strdup("") }
     let sema = DispatchSemaphore(value: 0)
     var result = ""
@@ -260,7 +260,7 @@ public func _nitro_vani_call_resumeCapture() -> Void {
 
 @_cdecl("_nitro_vani_call_startReplay")
 public func _nitro_vani_call_startReplay(_ filePath: UnsafePointer<CChar>?) -> Void {
-    let filePathStr = filePath.map { String(cString: $0) } ?? ""
+    let filePathStr = filePath != nil ? String(cString: filePath!) : ""
     guard let impl = NitroVaniRegistry.impl else { return }
     let sema = DispatchSemaphore(value: 0)
     Task.detached {
@@ -287,12 +287,12 @@ public func _nitro_vani_call_resumeReplay() -> Void {
 
 @_cdecl("_nitro_vani_call_get_isCapturing")
 public func _nitro_vani_call_get_isCapturing() -> Int8 {
-    return NitroVaniRegistry.impl?.isCapturing ?? 0
+    return NitroVaniRegistry.impl?.isCapturing == true ? 1 : 0
 }
 
 @_cdecl("_nitro_vani_call_get_isReplaying")
 public func _nitro_vani_call_get_isReplaying() -> Int8 {
-    return NitroVaniRegistry.impl?.isReplaying ?? 0
+    return NitroVaniRegistry.impl?.isReplaying == true ? 1 : 0
 }
 
 @_cdecl("_nitro_vani_call_get_currentPermissionStatus")
@@ -307,7 +307,7 @@ public func _nitro_vani_register_permissionStream_stream(
 ) {
     NitroVaniRegistry._permissionStreamCancellables[dartPort] =
         NitroVaniRegistry.impl?.permissionStream.sink { item in
-            emitCb(dartPort, item)
+            emitCb(dartPort, item.rawValue)
         }
 }
 

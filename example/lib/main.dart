@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:nitro/nitro.dart';
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:signals_flutter/signals_flutter.dart';
 
@@ -10,6 +11,9 @@ import 'vani_controller.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SignalsObserver.instance = null;
+  NitroConfig.instance
+    ..debugMode = true
+    ..enable(level: NitroLogLevel.verbose);
   runApp(const MyApp());
 }
 
@@ -113,6 +117,9 @@ class _PermissionCard extends StatelessWidget {
                 ),
               ],
             ),
+            // macOS help text
+            const SizedBox(height: 12),
+            const _MacOSPermissionHelp(),
           ],
         ),
       ),
@@ -249,6 +256,36 @@ class _CaptureCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
+
+                  // Status info and debug help
+                  if (!capturing) ...[
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.info_outline,
+                            size: 16,
+                            color: Colors.grey.shade600,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Check microphone permission before recording',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey.shade600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   // Controls
                   if (!capturing)
@@ -412,42 +449,18 @@ class _RecordingsCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  replayPath.split('/').last,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w500,
-                                    fontSize: 13,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                StreamBuilder<Duration>(
-                                  stream: ctrl.positionStream,
-                                  builder: (ctx, snap) {
-                                    final pos = snap.data ?? Duration.zero;
-                                    return StreamBuilder<Duration?>(
-                                      stream: ctrl.durationStream,
-                                      builder: (ctx2, snap2) {
-                                        final dur = snap2.data;
-                                        final label = dur != null
-                                            ? '${_fmt(pos)} / ${_fmt(dur)}'
-                                            : '${_fmt(pos)}';
-                                        return Text(
-                                          isReplaying ? label : 'Stopped',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: isReplaying 
-                                                ? Colors.deepPurple 
-                                                : Colors.grey,
-                                          ),
-                                        );
-                                      },
-                                    );
-                                  },
-                                ),
-                              ],
+                            child: Text(
+                              isReplaying
+                                  ? replayPath.split('/').last
+                                  : 'Paused',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w500,
+                                fontSize: 13,
+                                color: isReplaying
+                                    ? Colors.deepPurple
+                                    : Colors.grey,
+                              ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                           Text(
@@ -615,6 +628,50 @@ class _ErrorBanner extends StatelessWidget {
               message,
               style: const TextStyle(color: Colors.red, fontSize: 13),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Platform-specific permission help widget
+class _MacOSPermissionHelp extends StatelessWidget {
+  const _MacOSPermissionHelp();
+
+  @override
+  Widget build(BuildContext context) {
+    final isMacOS = Theme.of(context).platform == TargetPlatform.macOS;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.blue.shade50,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.info_outline, color: Colors.blue, size: 18),
+              SizedBox(width: 8),
+              Text(
+                isMacOS ? 'macOS' : 'iOS',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.blue[700],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SelectableText(
+            isMacOS
+                ? 'If microphone access is denied, enable it in:\n'
+                  'System Settings > Privacy & Security > Microphone > Enable app'
+                : 'If microphone access is denied, enable it in:\n'
+                  'Settings > Privacy & Security > Microphone > Enable app',
+            style: TextStyle(fontSize: 12, color: Colors.blue[700]),
           ),
         ],
       ),
