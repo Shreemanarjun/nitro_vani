@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -595,11 +594,6 @@ class _RecordingTile extends StatelessWidget {
   }
 }
 
-String _fmt(Duration d) {
-  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return '$m:$s';
-}
 
 // ---------------------------------------------------------------------------
 // Error banner

@@ -11,6 +11,7 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
     private var _isCapturePaused = false
     private var _isReplaying = false
     private var isReplayPaused = false
+    private var currentPlaybackSessionId: UUID?
 
     private var wavFile: FileHandle?
     private var captureSampleRate: Int64 = 0
@@ -214,11 +215,25 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
 
         _isReplaying = true
         isReplayPaused = false
+        let sessionId = UUID()
+        currentPlaybackSessionId = sessionId
         self.audioEngine = engine
         self.playerNode = playerNode
 
+        // The completion handler fires on AVAudioPlayerNodeImpl.CompletionHandlerQueue.
+        // Calling playerNode.stop() from that queue causes a dispatch_sync deadlock (the crash).
+        // Dispatch all cleanup to the main queue instead.
         playerNode.scheduleFile(audioFile, at: nil) { [weak self] in
-            self?.stopReplay()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.currentPlaybackSessionId == sessionId else { return }
+                self._isReplaying = false
+                self.isReplayPaused = false
+                self.currentPlaybackSessionId = nil
+                self.playerNode?.stop()
+                self.audioEngine?.stop()
+                self.playerNode = nil
+                self.audioEngine = nil
+            }
         }
 
         try engine.start()
@@ -230,6 +245,7 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
 
         _isReplaying = false
         isReplayPaused = false
+        currentPlaybackSessionId = nil
 
         playerNode?.stop()
         audioEngine?.stop()

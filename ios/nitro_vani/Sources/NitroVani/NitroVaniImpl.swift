@@ -11,6 +11,8 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
     private var _isCapturePaused = false
     private var _isReplaying = false
     private var isReplayPaused = false
+    private var currentPlaybackSessionId: UUID?
+    private var _engineStarted = false
 
     private var wavFile: FileHandle?
     private var captureSampleRate: Int64 = 0
@@ -35,14 +37,23 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
     }
 
     public var currentPermissionStatus: MicPermissionStatus {
+        #if os(iOS)
         let status = AVAudioSession.sharedInstance().recordPermission
-        print("[NitroVani-iOS] currentPermissionStatus: \(status.rawValue)")
         switch status {
         case .granted: return .granted
         case .denied: return .denied
         case .undetermined: return .notDetermined
         @unknown default: return .notDetermined
         }
+        #else
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized: return .granted
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
+        }
+        #endif
     }
 
     public func add(a: Double, b: Double) -> Double {
@@ -56,41 +67,60 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
     // MARK: - Permission
 
     public func checkPermission() async throws -> MicPermissionStatus {
+        #if os(iOS)
         let status = AVAudioSession.sharedInstance().recordPermission
-        print("[NitroVani-iOS] checkPermission status: \(status.rawValue)")
         switch status {
         case .granted: return .granted
         case .denied: return .denied
         case .undetermined: return .notDetermined
         @unknown default: return .notDetermined
         }
+        #else
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized: return .granted
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
+        }
+        #endif
     }
 
     public func requestPermission() async throws -> MicPermissionStatus {
-        print("[NitroVani-iOS] requestPermission called")
+        #if os(iOS)
         return try await withCheckedThrowingContinuation { continuation in
             AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                print("[NitroVani-iOS] requestPermission result: \(granted)")
                 let status: MicPermissionStatus = granted ? .granted : .denied
                 self._permissionSubject.send(status)
                 continuation.resume(returning: status)
             }
         }
+        #else
+        return try await withCheckedThrowingContinuation { continuation in
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                let status: MicPermissionStatus = granted ? .granted : .denied
+                self._permissionSubject.send(status)
+                continuation.resume(returning: status)
+            }
+        }
+        #endif
     }
 
     // MARK: - Capture
 
     public func startCapture(sampleRate: Int64, outputFile: String?) async throws -> Void {
-        guard !_isCapturing else { 
-            print("[NitroVani-iOS] startCapture: already capturing, returning")
-            return 
+        guard !_isCapturing else {
+            print("[NitroVani] startCapture: already capturing, returning")
+            return
         }
 
-        print("[NitroVani-iOS] startCapture called with sampleRate: \(sampleRate), outputFile: \(outputFile ?? "nil")")
+        print("[NitroVani] startCapture called with sampleRate: \(sampleRate), outputFile: \(outputFile ?? "nil")")
 
+        #if os(iOS)
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
         try audioSession.setActive(true)
+        #endif
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
@@ -102,9 +132,9 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
 
         if let filePath = outputFile, !filePath.isEmpty {
             let success = FileManager.default.createFile(atPath: filePath, contents: nil, attributes: nil)
-            guard success else { 
-                print("[NitroVani-iOS] Failed to create output file")
-                throw NSError(domain: "NitroVani", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to create output file"]) 
+            guard success else {
+                print("[NitroVani] Failed to create output file")
+                throw NSError(domain: "NitroVani", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to create output file"])
             }
 
             let wavFile = FileHandle(forWritingAtPath: filePath)
@@ -153,7 +183,7 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
         }
 
         try engine.start()
-        print("[NitroVani-iOS] startCapture success, engine started")
+        print("[NitroVani] startCapture success, engine started")
     }
 
     public func stopCapture() -> Void {
@@ -174,7 +204,7 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
         }
         wavFile = nil
         totalDataBytes = 0
-        print("[NitroVani-iOS] stopCapture complete")
+        print("[NitroVani] stopCapture complete")
     }
 
     public func pauseCapture() -> Void {
@@ -190,52 +220,60 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
     // MARK: - Replay
 
     public func startReplay(filePath: String) async throws -> Void {
-        guard !_isReplaying else { 
-            print("[NitroVani-iOS] startReplay: already replaying, returning")
-            return 
+        guard !_isReplaying else {
+            print("[NitroVani] startReplay: already replaying, returning")
+            return
         }
         guard FileManager.default.fileExists(atPath: filePath) else {
-            print("[NitroVani-iOS] startReplay file not found: \(filePath)")
+            print("[NitroVani] startReplay file not found: \(filePath)")
             throw NSError(domain: "NitroVani", code: 2, userInfo: [NSLocalizedDescriptionKey: "Replay file not found: \(filePath)"])
         }
-        print("[NitroVani-iOS] startReplay called with filePath: \(filePath)")
+        print("[NitroVani] startReplay called with filePath: \(filePath)")
 
         let url = URL(fileURLWithPath: filePath)
-        print("[NitroVani-iOS] startReplay: creating AVAudioFile")
         let audioFile = try AVAudioFile(forReading: url)
-        print("[NitroVani-iOS] startReplay: audioFile format: \(audioFile.processingFormat)")
         let format = audioFile.processingFormat
 
-        print("[NitroVani-iOS] startReplay: setting up audio session")
+        #if os(iOS)
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(.playback, mode: .default)
         try audioSession.setActive(true)
-        print("[NitroVani-iOS] startReplay: audio session active")
+        #endif
 
-        print("[NitroVani-iOS] startReplay: creating engine and player")
         let engine = AVAudioEngine()
         let playerNode = AVAudioPlayerNode()
         engine.attach(playerNode)
         engine.connect(playerNode, to: engine.mainMixerNode, format: format)
-        print("[NitroVani-iOS] startReplay: engine configured")
 
         _isReplaying = true
         isReplayPaused = false
+        let sessionId = UUID()
+        currentPlaybackSessionId = sessionId
         self.audioEngine = engine
         self.playerNode = playerNode
 
-        print("[NitroVani-iOS] startReplay: scheduling file")
+        // The completion handler fires on AVAudioPlayerNodeImpl.CompletionHandlerQueue.
+        // Calling playerNode.stop() from within that queue causes a dispatch_sync deadlock.
+        // All cleanup must be dispatched asynchronously to a different queue.
         playerNode.scheduleFile(audioFile, at: nil) { [weak self] in
-            self?._isReplaying = false
-            self?.isReplayPaused = false
-            self?.playerNode = nil
-            print("[NitroVani-iOS] startReplay: playback completed")
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.currentPlaybackSessionId == sessionId else { return }
+                self._isReplaying = false
+                self.isReplayPaused = false
+                self.currentPlaybackSessionId = nil
+                self._engineStarted = false
+                self.playerNode?.stop()
+                self.audioEngine?.stop()
+                self.playerNode = nil
+                self.audioEngine = nil
+                print("[NitroVani] startReplay: playback completed naturally")
+            }
         }
 
-        print("[NitroVani-iOS] startReplay: starting engine")
         try engine.start()
         playerNode.play()
-        print("[NitroVani-iOS] startReplay success, playing")
+        _engineStarted = true
+        print("[NitroVani] startReplay success, playing")
     }
 
     public func stopReplay() -> Void {
@@ -243,13 +281,23 @@ public class NitroVaniImpl: NSObject, HybridNitroVaniProtocol {
 
         _isReplaying = false
         isReplayPaused = false
+        currentPlaybackSessionId = nil
+        let engineStarted = _engineStarted
+        _engineStarted = false
 
+        guard engineStarted else {
+            playerNode = nil
+            audioEngine = nil
+            print("[NitroVani] stopReplay: engine not started, cleanup only")
+            return
+        }
+
+        // Called from the Dart/JS bridge (main thread), safe to stop directly.
         playerNode?.stop()
         audioEngine?.stop()
-
         playerNode = nil
         audioEngine = nil
-        print("[NitroVani-iOS] stopReplay complete")
+        print("[NitroVani] stopReplay complete")
     }
 
     public func pauseReplay() -> Void {
