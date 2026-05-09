@@ -1,0 +1,162 @@
+name: Integration Tests (Release Mode)
+
+# Two-phase strategy for verifying release-mode correctness:
+#   1. flutter build --release: Linker confirms all native symbols are exported
+#      (e.g. init_dart_api_dl with NITRO_EXPORT). A missing symbol fails here.
+#   2. flutter test integration_test/: API correctness tests run against the
+#      installed app in profile mode (VM service available, native is AOT).
+#
+# This approach is required because flutter test/drive do not support --release
+# on non-web targets (the VM service used for test comms is disabled in release).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.41.0"
+
+jobs:
+  # ── macOS ────────────────────────────────────────────────────────────────────
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: pub get
+        run: flutter pub get
+        working-directory: example
+
+      - name: Analyze
+        run: flutter analyze
+        working-directory: example
+
+      # Phase 1: release build — verifies NITRO_EXPORT symbols survive linker
+      - name: Build release (macOS)
+        run: flutter build macos --release
+        working-directory: example
+
+      # Phase 2: integration tests in profile mode (API correctness)
+      - name: Integration tests (macOS — profile)
+        run: flutter test integration_test/ -d macos
+        working-directory: example
+
+  # ── iOS ──────────────────────────────────────────────────────────────────────
+  ios:
+    name: iOS
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: pub get
+        run: flutter pub get
+        working-directory: example
+
+      - name: pod install (regenerates Pods_Runner.framework)
+        run: pod install
+        working-directory: example/ios
+
+      # Phase 1: release build — catches missing NITRO_EXPORT at link time
+      - name: Build release (iOS — no codesign)
+        run: flutter build ios --release --no-codesign
+        working-directory: example
+
+      # Phase 2: integration tests on simulator
+      - name: Find and boot iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available --json \
+            | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          phones = []
+          for runtime, devices in data['devices'].items():
+            if 'iOS' not in runtime:
+              continue
+            for d in devices:
+              if d.get('isAvailable') and 'iPhone' in d['name']:
+                phones.append((runtime, d['udid'], d['name']))
+          phones.sort(key=lambda x: x[0], reverse=True)
+          if phones:
+            print(phones[0][1])
+          ")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+
+      - name: Integration tests (iOS simulator)
+        run: flutter test integration_test/ -d ${{ steps.sim.outputs.udid }}
+        working-directory: example
+
+  # ── Android ──────────────────────────────────────────────────────────────────
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: pub get
+        run: flutter pub get
+        working-directory: example
+
+      # Phase 1: release APK build — verifies native JNI symbols are present
+      - name: Build release APK
+        run: flutter build apk --release
+        working-directory: example
+
+      # Phase 2: integration tests on emulator
+      - name: Integration tests (Android emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: |
+            # Grant microphone permission so checkPermission() returns GRANTED
+            adb shell pm grant dev.shreeman.nitro_vani_example android.permission.RECORD_AUDIO || true
+            cd example
+            flutter test integration_test/ -d emulator-5554
