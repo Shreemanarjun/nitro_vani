@@ -301,9 +301,14 @@ class _CaptureCard extends StatelessWidget {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: paused
-                                ? ctrl.resumeCapture
-                                : ctrl.pauseCapture,
+                            onPressed: () {
+                              print("pause/stop pressed");
+                              if (paused) {
+                                ctrl.resumeCapture();
+                              } else {
+                                ctrl.pauseCapture();
+                              }
+                            },
                             icon: Icon(
                               paused ? Icons.play_arrow : Icons.pause,
                               size: 18,
@@ -594,7 +599,6 @@ class _RecordingTile extends StatelessWidget {
   }
 }
 
-
 // ---------------------------------------------------------------------------
 // Error banner
 // ---------------------------------------------------------------------------
@@ -662,9 +666,9 @@ class _MacOSPermissionHelp extends StatelessWidget {
           SelectableText(
             isMacOS
                 ? 'If microphone access is denied, enable it in:\n'
-                  'System Settings > Privacy & Security > Microphone > Enable app'
+                      'System Settings > Privacy & Security > Microphone > Enable app'
                 : 'If microphone access is denied, enable it in:\n'
-                  'Settings > Privacy & Security > Microphone > Enable app',
+                      'Settings > Privacy & Security > Microphone > Enable app',
             style: TextStyle(fontSize: 12, color: Colors.blue[700]),
           ),
         ],

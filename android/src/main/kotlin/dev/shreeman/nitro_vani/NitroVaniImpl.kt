@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Looper
 import androidx.annotation.RequiresPermission
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -237,26 +238,53 @@ class NitroVaniImpl(private val context: Context) : HybridNitroVaniSpec {
     override fun stopCapture() {
         _isCapturing = false
         _isCapturePaused = false
-        audioRecord?.stop()
-        audioRecord?.release()
+        val record = audioRecord
+        val writer = wavWriter
+        val sampleRate = captureSampleRate.toInt()
+        val dataBytes = wavDataBytes
+
         audioRecord = null
         captureThread = null
-
-        // Patch WAV header with final sizes and close
-        wavWriter?.let { raf ->
-            finalizeWavHeader(raf, captureSampleRate.toInt(), wavDataBytes)
-            raf.close()
-        }
         wavWriter = null
         wavDataBytes = 0L
+
+        Thread {
+            try {
+                try { record?.stop() } catch (e: Exception) { android.util.Log.w("NitroVani", "stopCapture: stop error: $e") }
+                try { record?.release() } catch (e: Exception) { android.util.Log.w("NitroVani", "stopCapture: release error: $e") }
+            } catch (e: Exception) {
+                android.util.Log.e("NitroVani", "stopCapture: audioRecord cleanup error: $e")
+            }
+
+            try {
+                writer?.let { raf ->
+                    finalizeWavHeader(raf, sampleRate, dataBytes)
+                    raf.close()
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("NitroVani", "stopCapture: WAV finalize error: $e")
+            }
+        }.start()
     }
 
     override fun pauseCapture() {
-        if (_isCapturing) _isCapturePaused = true
+        val isMainThread = Looper.myLooper() != null
+        if (_isCapturing) {
+            _isCapturePaused = true
+            android.util.Log.d("NitroVani", "pauseCapture: paused (mainThread=$isMainThread)")
+        } else {
+            android.util.Log.d("NitroVani", "pauseCapture: ignored (not capturing, mainThread=$isMainThread)")
+        }
     }
 
     override fun resumeCapture() {
-        _isCapturePaused = false
+        val isMainThread = Looper.myLooper() != null
+        if (_isCapturing) {
+            _isCapturePaused = false
+            android.util.Log.d("NitroVani", "resumeCapture: resumed (mainThread=$isMainThread)")
+        } else {
+            android.util.Log.d("NitroVani", "resumeCapture: ignored (not capturing, mainThread=$isMainThread)")
+        }
     }
 
     override val isCapturing: Boolean
