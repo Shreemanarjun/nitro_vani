@@ -7,6 +7,9 @@ let package = Package(
   products: [
     .library(name: "nitro-vani", targets: ["nitro_vani"])
   ],
+  dependencies: [
+    .package(name: "FlutterFramework", path: "../FlutterFramework"),
+  ],
   targets: [
     .target(
       name: "NitroVaniCpp",
@@ -19,7 +22,10 @@ let package = Package(
     ),
     .target(
       name: "nitro_vani",
-      dependencies: ["NitroVaniCpp"],
+      dependencies: [
+        "NitroVaniCpp",
+        .product(name: "FlutterFramework", package: "FlutterFramework"),
+      ],
       path: "Sources/NitroVani"
     )
   ]
