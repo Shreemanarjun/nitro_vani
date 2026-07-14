@@ -84,6 +84,16 @@ class VaniController {
   /// Whether live transcription runs alongside capture.
   final transcribeWhileRecording = signal(true);
 
+  /// Start-ms of the transcript chunk currently being played back from the
+  /// paragraph links, or null. Playing another chunk supersedes this one.
+  final playingChunkStart = signal<int?>(null);
+  int _playingChunkEndMs = 0;
+  // True while a chunk is being (re)seeked. The auto-stop watcher ignores
+  // transient positions during this window so a stale pre-seek position (from
+  // the 100ms poll timer) can't instantly stop the newly-selected chunk.
+  bool _chunkSeeking = false;
+  void Function()? _chunkStopEffect;
+
   StreamSubscription<plugin.TranscriptSegment>? _transcriptSub;
   final _liveSegments = <plugin.TranscriptSegment>[];
 
@@ -184,6 +194,24 @@ class VaniController {
     await _loadInitialModel();
     _recordingsDir = await _getRecordingsDir();
     await refreshRecordings();
+
+    // Auto-stop chunk playback the moment the playhead passes the chunk's end
+    // (or replay stops). Reads playingChunkStart via peek() so writing it back
+    // to null here doesn't retrigger the effect.
+    _chunkStopEffect = effect(() {
+      final pos = replayPositionMs.value;
+      final replaying = isReplaying.value;
+      final paused = isReplayPaused.value;
+      if (_chunkSeeking) return; // ignore transient positions during a switch
+      final start = playingChunkStart.peek();
+      if (start == null) return;
+      if (!replaying) {
+        playingChunkStart.value = null;
+      } else if (!paused && pos >= _playingChunkEndMs) {
+        pauseReplay();
+        playingChunkStart.value = null;
+      }
+    });
   }
 
   /// Picks the best available model at startup:
@@ -251,6 +279,46 @@ class VaniController {
       error.value = 'Whisper model download failed: $e';
       modelDownloadProgress.value = null;
     }
+  }
+
+  /// Plays a transcript chunk from the paragraph links. A chunk's timestamps
+  /// are ms from the start of its recording, so this seeks the most recent
+  /// recording to the chunk and plays it, auto-stopping at the chunk's end
+  /// ([_chunkStopEffect]). Tapping another chunk supersedes this one — the
+  /// playhead moves to the new chunk, so only one ever plays. No-op while
+  /// capturing or before any recording exists.
+  Future<bool> playChunk(int startMs, int endMs) async {
+    if (isCapturing.value) return false;
+    final recs = recordings.value;
+    if (recs.isEmpty) return false;
+    final file = recs.first; // newest — the one this transcript came from
+    _chunkSeeking = true;
+    try {
+      if (replayFilePath.value != file.path) {
+        await startReplay(file.path); // loads + begins playing from 0
+      }
+      final durationMs = replayDurationMs.value;
+      if (durationMs <= 0) return false;
+      _playingChunkEndMs = endMs;
+      await seekReplayToFraction((startMs / durationMs).clamp(0.0, 1.0));
+      if (isReplayPaused.value) resumeReplay();
+      // Arm the auto-stop only after the seek settled at the chunk start, so a
+      // stale pre-seek position can't stop it immediately.
+      replayPositionMs.value = startMs;
+      playingChunkStart.value = startMs;
+      return true;
+    } catch (_) {
+      playingChunkStart.value = null;
+      return false;
+    } finally {
+      _chunkSeeking = false;
+    }
+  }
+
+  /// Stops chunk playback started from the transcript links.
+  Future<void> stopChunkPlayback() async {
+    playingChunkStart.value = null;
+    await stopReplay();
   }
 
   Future<void> loadInputDevices() async {
@@ -381,15 +449,20 @@ class VaniController {
             )
             .listen((segment) {
           // Final segments commit a card; non-final ones update the live tail.
+          final text = segment.text.trim();
           if (segment.isFinal) {
+            if (text.isEmpty) {
+              partialSegment.value = null;
+              return;
+            }
             _liveSegments.add(segment);
             transcriptSegments.value = List.unmodifiable(_liveSegments);
             partialSegment.value = null;
             totalInferenceMs.value += segment.inferenceMs;
             liveTranscript.value =
-                _liveSegments.map((s) => s.text).join(' ').trim();
+                _liveSegments.map((s) => s.text.trim()).join(' ').trim();
           } else {
-            partialSegment.value = segment;
+            partialSegment.value = text.isEmpty ? null : segment;
           }
         });
       }
@@ -651,6 +724,7 @@ class VaniController {
   // --- Lifecycle ---
 
   void dispose() {
+    _chunkStopEffect?.call();
     _replayPollTimer?.cancel();
     _permSub?.cancel();
     _pcmSub?.cancel();

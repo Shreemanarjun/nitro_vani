@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
+import 'package:signals_flutter/signals_flutter.dart';
+import 'package:textf/textf.dart';
 
 import '../theme.dart';
+import '../vani_controller.dart';
 
 /// Renders live transcription as a stack of per-utterance cards so it is clear
 /// *which chunk produced which text* and *how long the engine took*: each card
@@ -206,7 +210,10 @@ class _SegmentCard extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 5 : 7),
-          _ConfidenceBar(confidence: segment.confidence, color: tokens.dataPrimary),
+          _ConfidenceBar(
+            confidence: segment.confidence,
+            color: tokens.dataPrimary,
+          ),
         ],
       ),
     );
@@ -489,3 +496,479 @@ String _fmtClock(int ms) {
 /// Human transcribe-latency: "142 ms" or "1.4 s".
 String _fmtMs(int ms) =>
     ms < 1000 ? '$ms ms' : '${(ms / 1000).toStringAsFixed(1)} s';
+
+class MarkdownTranscriptWorkspace extends StatelessWidget {
+  const MarkdownTranscriptWorkspace({super.key, required this.ctrl});
+
+  final VaniController ctrl;
+
+  /// Handles a tap on a text hyperlink (`vani://chunk/<startMs>`): plays that
+  /// chunk inline. Tapping another link supersedes the current playback (the
+  /// controller moves the playhead), so only one chunk ever plays at a time.
+  void _handleChunkTap(BuildContext context, String url) {
+    final startMs = int.tryParse(url.split('/').last) ?? 0;
+    if (ctrl.isCapturing.value || ctrl.recordings.value.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Stop recording, then tap the text to play that part'),
+          duration: Duration(milliseconds: 1600),
+        ),
+      );
+      return;
+    }
+    for (final s in ctrl.transcriptSegments.value) {
+      if (s.startMs == startMs) {
+        ctrl.playChunk(s.startMs, s.endMs);
+        return;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+
+    return Watch((context) {
+      final segments = _textSegments(ctrl.transcriptSegments.value);
+      final partial = _visiblePartial(ctrl.partialSegment.value);
+      final markdown = buildChunkedMarkdownTranscript(segments, partial);
+      final hasContent = markdown.trim().isNotEmpty;
+      final totalMs = ctrl.totalInferenceMs.value;
+      final words = _wordCount(segments, partial);
+
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: tokens.dataPrimary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      Icons.article_outlined,
+                      color: tokens.dataPrimary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Markdown Transcript',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          'Tap a chunk’s time to play that moment.',
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Tooltip(
+                    message: 'Copy markdown',
+                    child: IconButton.filledTonal(
+                      onPressed: hasContent
+                          ? () => Clipboard.setData(
+                                ClipboardData(text: markdown),
+                              )
+                          : null,
+                      icon: const Icon(Icons.copy_all_outlined),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _TranscriptMetric(
+                    icon: Icons.splitscreen_outlined,
+                    label: '${segments.length} chunks',
+                  ),
+                  _TranscriptMetric(
+                    icon: Icons.notes_outlined,
+                    label: '$words words',
+                  ),
+                  _TranscriptMetric(
+                    icon: Icons.timer_outlined,
+                    label: totalMs == 0 ? '0 ms engine time' : _fmtMs(totalMs),
+                  ),
+                  _TranscriptMetric(
+                    icon: ctrl.transcribeWhileRecording.value
+                        ? Icons.closed_caption
+                        : Icons.closed_caption_disabled_outlined,
+                    label: ctrl.transcribeWhileRecording.value
+                        ? 'live transcription on'
+                        : 'live transcription off',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              _NowPlayingBar(ctrl: ctrl),
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: tokens.chartSurface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: hasContent
+                      ? TextfOptions(
+                          // Tapping any chunk's text plays that part of the
+                          // recording (see _handleChunkTap → ctrl.playChunk).
+                          onLinkTap: (url, _) => _handleChunkTap(context, url),
+                          linkMouseCursor: SystemMouseCursors.click,
+                          // Interactive-transcript style: normal ink so the
+                          // paragraph reads naturally, with a subtle underline
+                          // marking each tappable phrase.
+                          linkStyle: TextStyle(
+                            color: scheme.onSurface,
+                            decoration: TextDecoration.underline,
+                            decorationColor:
+                                tokens.dataPrimary.withValues(alpha: 0.4),
+                            decorationThickness: 1.5,
+                          ),
+                          child: _RenderedMarkdownTranscript(
+                            segments: segments,
+                            partial: partial,
+                          ),
+                        )
+                      : _MarkdownEmptyState(
+                          referenceMode:
+                              ctrl.modelKind.value != 'Whisper tiny.en',
+                        ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _RenderedMarkdownTranscript extends StatefulWidget {
+  const _RenderedMarkdownTranscript({
+    required this.segments,
+    required this.partial,
+  });
+
+  final List<plugin.TranscriptSegment> segments;
+  final plugin.TranscriptSegment? partial;
+
+  @override
+  State<_RenderedMarkdownTranscript> createState() =>
+      _RenderedMarkdownTranscriptState();
+}
+
+class _RenderedMarkdownTranscriptState
+    extends State<_RenderedMarkdownTranscript> {
+  // Shared with the Scrollbar so it always has a ScrollPosition (avoids the
+  // "Scrollbar's ScrollController has no ScrollPosition attached" error).
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final visiblePartial = _visiblePartial(widget.partial);
+
+    // One flowing paragraph of tappable text: each chunk's recognized TEXT is
+    // the hyperlink to its audio moment; the in-progress partial trails in
+    // italic. Tapping any phrase plays that chunk (see the workspace's
+    // TextfOptions.onLinkTap → ctrl.playChunk).
+    final buffer = StringBuffer();
+    for (final s in widget.segments) {
+      buffer.write(
+        '[${_escapeTextf(s.text.trim())}](vani://chunk/${s.startMs}) ',
+      );
+    }
+    if (visiblePartial != null) {
+      buffer.write('*${_escapeTextf(visiblePartial.text.trim())}…*');
+    }
+
+    return Scrollbar(
+      controller: _scroll,
+      child: SingleChildScrollView(
+        controller: _scroll,
+        padding: const EdgeInsets.all(18),
+        child: Textf(
+          buffer.toString().trimRight(),
+          style: TextStyle(
+            color: scheme.onSurface,
+            fontSize: 15.5,
+            height: 1.85,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Backslash-escapes textf formatting markers so arbitrary recognized text
+/// can't accidentally trigger bold/italic/link formatting in the paragraph.
+String _escapeTextf(String s) {
+  const specials = r'\`*_~[]()^=+{}';
+  final out = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    final ch = s[i];
+    if (specials.contains(ch)) out.write(r'\');
+    out.write(ch);
+  }
+  return out.toString();
+}
+
+/// Non-modal "now playing" bar shown while a transcript chunk plays. Being
+/// non-modal is the point: tapping another phrase in the paragraph still works
+/// and simply supersedes the current playback. Shows the playing chunk's range,
+/// progress within the chunk, and a stop button.
+class _NowPlayingBar extends StatelessWidget {
+  const _NowPlayingBar({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Watch((context) {
+      final startMs = ctrl.playingChunkStart.value;
+      if (startMs == null) return const SizedBox.shrink();
+      plugin.TranscriptSegment? seg;
+      for (final s in ctrl.transcriptSegments.value) {
+        if (s.startMs == startMs) {
+          seg = s;
+          break;
+        }
+      }
+      if (seg == null) return const SizedBox.shrink();
+      final endMs = seg.endMs;
+      final spanMs = (endMs - startMs).clamp(1, 1 << 30).toInt();
+      final pos = ctrl.replayPositionMs.value.clamp(startMs, endMs).toInt();
+      final frac = ((pos - startMs) / spanMs).clamp(0.0, 1.0);
+      final tokens = context.vani;
+      final scheme = Theme.of(context).colorScheme;
+
+      return Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        decoration: BoxDecoration(
+          color: tokens.dataPrimary.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: tokens.dataPrimary.withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.graphic_eq, size: 16, color: tokens.dataPrimary),
+            const SizedBox(width: 8),
+            Text(
+              '${_fmtClock(startMs)}–${_fmtClock(endMs)}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: tokens.dataPrimary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: frac,
+                  minHeight: 5,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                  valueColor: AlwaysStoppedAnimation(tokens.dataPrimary),
+                ),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Stop',
+              onPressed: ctrl.stopChunkPlayback,
+              icon: Icon(Icons.stop_circle, color: tokens.dataPrimary),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
+class _TranscriptMetric extends StatelessWidget {
+  const _TranscriptMetric({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MarkdownEmptyState extends StatelessWidget {
+  const _MarkdownEmptyState({required this.referenceMode});
+
+  final bool referenceMode;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.article_outlined,
+                size: 40,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                referenceMode
+                    ? 'The bundled reference model is only finding audio chunks.'
+                    : 'Markdown will appear here as words are recognized.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                referenceMode
+                    ? 'Use Whisper tiny for real speech-to-text; empty chunks '
+                        'are hidden from the transcript.'
+                    : 'Each transcript chunk includes a visible marker, '
+                        'timestamp range, confidence, and engine latency.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String buildChunkedMarkdownTranscript(
+  List<plugin.TranscriptSegment> segments,
+  plugin.TranscriptSegment? partial,
+) {
+  final buffer = StringBuffer();
+  final visibleSegments = _textSegments(segments);
+  for (var i = 0; i < visibleSegments.length; i++) {
+    _writeMarkdownSegment(buffer, visibleSegments[i], i + 1, isPartial: false);
+  }
+  final visiblePartial = _visiblePartial(partial);
+  if (visiblePartial != null) {
+    _writeMarkdownSegment(
+      buffer,
+      visiblePartial,
+      visibleSegments.length + 1,
+      isPartial: true,
+    );
+  }
+  return buffer.toString().trimRight();
+}
+
+void _writeMarkdownSegment(
+  StringBuffer buffer,
+  plugin.TranscriptSegment segment,
+  int number, {
+  required bool isPartial,
+}) {
+  final chunkId = 'chunk-${number.toString().padLeft(3, '0')}';
+  final start = _fmtClock(segment.startMs);
+  final end = _fmtClock(segment.endMs);
+  final confidence = (segment.confidence.clamp(0.0, 1.0) * 100).round();
+  final latency = _fmtMs(segment.inferenceMs);
+  final status = isPartial ? 'partial' : 'final';
+  final text = segment.text.trim();
+
+  buffer
+    ..writeln(
+      '<!-- audio-chunk: $chunkId start=$start end=$end status=$status -->',
+    )
+    // The chunk id is a markdown link to its audio moment, so exported
+    // markdown keeps audio chunks clickable too.
+    ..writeln('### [$chunkId](vani://chunk/${segment.startMs}) | $start-$end')
+    ..writeln(
+      '_status: $status | confidence: $confidence% | latency: ${latency}_',
+    )
+    ..writeln()
+    ..writeln(text)
+    ..writeln();
+}
+
+int _wordCount(
+  List<plugin.TranscriptSegment> segments,
+  plugin.TranscriptSegment? partial,
+) {
+  final text = [
+    ..._textSegments(segments).map((s) => s.text.trim()),
+    if (_visiblePartial(partial) != null) partial!.text.trim(),
+  ].join(' ');
+  return RegExp(r'\S+').allMatches(text.trim()).length;
+}
+
+List<plugin.TranscriptSegment> _textSegments(
+  List<plugin.TranscriptSegment> segments,
+) =>
+    segments.where((segment) => segment.text.trim().isNotEmpty).toList();
+
+plugin.TranscriptSegment? _visiblePartial(plugin.TranscriptSegment? partial) {
+  if (partial == null || partial.text.trim().isEmpty) return null;
+  return partial;
+}

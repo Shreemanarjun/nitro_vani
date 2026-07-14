@@ -12,8 +12,14 @@ import 'waveform.dart';
 // ---------------------------------------------------------------------------
 
 class RecorderCard extends StatelessWidget {
-  const RecorderCard({super.key, required this.ctrl});
+  const RecorderCard({
+    super.key,
+    required this.ctrl,
+    this.showInlineTranscript = true,
+  });
+
   final VaniController ctrl;
+  final bool showInlineTranscript;
 
   static const _sampleRates = [8000, 16000, 44100, 48000];
 
@@ -392,7 +398,8 @@ class RecorderCard extends StatelessWidget {
                           // Live transcription over the capture stream — one
                           // card per recognized utterance, each showing its
                           // audio time-range, confidence and transcribe latency.
-                          if (ctrl.transcribeWhileRecording.value &&
+                          if (showInlineTranscript &&
+                              ctrl.transcribeWhileRecording.value &&
                               ctrl.modelLoaded.value) ...[
                             const SizedBox(height: 10),
                             Watch((context) {

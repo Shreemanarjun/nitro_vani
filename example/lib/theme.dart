@@ -32,24 +32,24 @@ class VaniTokens extends ThemeExtension<VaniTokens> {
 
   /// Light-surface steps (surface #fcfcfb).
   static const light = VaniTokens(
-    dataPrimary: Color(0xFF4A3AA7), // violet
-    dataSecondary: Color(0xFF1BAF7A), // aqua
+    dataPrimary: Color(0xFF3457D5),
+    dataSecondary: Color(0xFF0B8F75),
     silence: Color(0xFF9C9B94), // neutral ink, recessive
     statusGood: Color(0xFF0CA30C),
     statusWarning: Color(0xFFB97F00), // warning stepped darker for light text
     statusCritical: Color(0xFFD03B3B),
-    chartSurface: Color(0xFFF0EFEC),
+    chartSurface: Color(0xFFF3F5F8),
   );
 
   /// Dark-surface steps (surface #1a1a19) — selected, not auto-flipped.
   static const dark = VaniTokens(
-    dataPrimary: Color(0xFF9085E9),
-    dataSecondary: Color(0xFF199E70),
-    silence: Color(0xFF6E6D66),
+    dataPrimary: Color(0xFF87A0FF),
+    dataSecondary: Color(0xFF3DD2B3),
+    silence: Color(0xFF74777E),
     statusGood: Color(0xFF0CA30C),
     statusWarning: Color(0xFFFAB219),
     statusCritical: Color(0xFFE66767), // stepped up for dark-surface contrast
-    chartSurface: Color(0xFF262624),
+    chartSurface: Color(0xFF20242B),
   );
 
   @override
@@ -100,13 +100,14 @@ ThemeData _buildTheme(Brightness brightness) {
   final scheme = ColorScheme.fromSeed(
     seedColor: tokens.dataPrimary,
     brightness: brightness,
-    surface: isDark ? const Color(0xFF1A1A19) : const Color(0xFFFCFCFB),
+    surface: isDark ? const Color(0xFF15181D) : const Color(0xFFF8FAFC),
   ).copyWith(primary: tokens.dataPrimary);
 
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
+    visualDensity: VisualDensity.standard,
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surface,
       surfaceTintColor: Colors.transparent,
@@ -115,17 +116,49 @@ ThemeData _buildTheme(Brightness brightness) {
         color: scheme.onSurface,
         fontSize: 17,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.3,
+        letterSpacing: 0,
       ),
     ),
     cardTheme: CardThemeData(
       elevation: 0,
-      color: isDark ? const Color(0xFF222220) : Colors.white,
+      color: isDark ? const Color(0xFF1B1F26) : Colors.white,
+      surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(8),
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
       ),
       margin: EdgeInsets.zero,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: isDark ? const Color(0xFF20242B) : const Color(0xFFF7F9FC),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide(color: scheme.outlineVariant),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide(color: scheme.outlineVariant),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide(color: scheme.primary, width: 1.4),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
     ),
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant.withValues(alpha: 0.5),

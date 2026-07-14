@@ -254,6 +254,13 @@ std::string transcribeSamples(const int16_t* samples, size_t count,
         }
     }
 
+    // whisper_full BAILS on audio shorter than 1 s ("input is too short … <
+    // 1000 ms. consider padding the input audio with silence") and returns no
+    // segments — which is why short live-VAD utterances came back empty. Pad
+    // with trailing silence so every utterance clears whisper's 1 s floor.
+    const size_t kMinSamples = 16000 + 1600; // ~1.1 s @ 16 kHz, safely over 1 s
+    if (pcm.size() < kMinSamples) pcm.resize(kMinSamples, 0.0f);
+
     whisper_full_params p =
         whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.print_progress = false;
@@ -274,9 +281,19 @@ std::string transcribeSamples(const int16_t* samples, size_t count,
         const char* seg = whisper_full_get_segment_text(g_whisperCtx, i);
         if (seg) text += seg;
     }
-    // Trim leading space whisper prepends.
-    size_t start = text.find_first_not_of(' ');
-    return start == std::string::npos ? "" : text.substr(start);
+    // Trim surrounding whitespace whisper prepends.
+    const size_t b = text.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    const size_t e = text.find_last_not_of(" \t\r\n");
+    text = text.substr(b, e - b + 1);
+    // Silence-padded non-speech makes whisper emit bracketed annotations like
+    // "[BLANK_AUDIO]", "(silence)", "[ Silence ]" — drop those so noise/short
+    // blips render as empty rather than junk tokens.
+    if (!text.empty() && (text.front() == '[' || text.front() == '(') &&
+        (text.back() == ']' || text.back() == ')')) {
+        return "";
+    }
+    return text;
 }
 #else
 // Reference build: real VAD timing, placeholder text. Replace by building with

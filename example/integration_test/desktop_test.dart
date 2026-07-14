@@ -596,6 +596,35 @@ void main() {
     vani.speech.unloadModel();
   });
 
+  // whisper_full bails on audio < 1 s ("input is too short … consider padding
+  // the input audio with silence"), so short live-VAD utterances used to come
+  // back empty. transcribeSamples now silence-pads to ≥1 s. This feeds a sub-
+  // second speech clip and asserts real words still come out.
+  test('whisper transcribes a sub-second clip (silence padding)', () async {
+    const modelPath = String.fromEnvironment('MODEL_PATH');
+    const speechPath = String.fromEnvironment('SPEECH_PATH');
+    if (modelPath.isEmpty || speechPath.isEmpty) return;
+    bool loaded;
+    try {
+      loaded = await vani.speech.loadModel(modelPath);
+    } catch (_) {
+      return; // non-whisper build
+    }
+    expect(loaded, isTrue);
+
+    final (pcm, rate) = readWavPcm(speechPath);
+    // First 900 ms — deliberately under whisper's 1 s floor.
+    final clipSamples = (rate * 0.9).round();
+    final clip = Uint8List.sublistView(pcm, 0, math.min(clipSamples * 2, pcm.length));
+    final transcript = await vani.speech.transcribePcm(clip, rate, 'en');
+
+    expect(transcript.fullText.trim(), isNotEmpty,
+        reason: 'a <1s clip must still transcribe once padded to ≥1s');
+    // The whisper build is real: it must produce actual letters, not a marker.
+    expect(RegExp(r'[a-zA-Z]').hasMatch(transcript.fullText), isTrue);
+    vani.speech.unloadModel();
+  });
+
   // Real end-to-end LIVE whisper + the anti-jank guarantee. Feeds a real speech
   // WAV through the streaming path in 100 ms chunks and asserts:
   //   1. feedAudio() returns promptly on EVERY chunk — inference runs on the
