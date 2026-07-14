@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../theme.dart';
+
 /// Rolling amplitude bars (voice-memo style). Feed one value per PCM chunk
 /// (0.0–1.0, typically the chunk RMS); the newest value is rightmost.
 /// When [speechFlags] is provided (parallel to [levels]), speech bars use
@@ -24,10 +26,8 @@ class WaveformBarsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final barColor = color ??
-        (paused
-            ? Theme.of(context).disabledColor
-            : Theme.of(context).colorScheme.primary);
+    final tokens = context.vani;
+    final barColor = color ?? (paused ? tokens.silence : tokens.dataPrimary);
     return SizedBox(
       height: height,
       width: double.infinity,
@@ -36,7 +36,7 @@ class WaveformBarsView extends StatelessWidget {
           levels: levels,
           speechFlags: speechFlags,
           color: barColor,
-          silenceColor: Theme.of(context).disabledColor,
+          silenceColor: tokens.silence,
         ),
       ),
     );
@@ -127,19 +127,20 @@ class SpectrumView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.vani;
     return Container(
       height: height,
       width: double.infinity,
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
+        color: tokens.chartSurface,
+        borderRadius: BorderRadius.circular(10),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: CustomPaint(
         painter: _SpectrumPainter(
           bins: bins,
           bands: bands,
-          color: Theme.of(context).colorScheme.primary,
+          color: tokens.dataPrimary,
         ),
       ),
     );
@@ -211,17 +212,18 @@ class ScopeView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.vani;
     return Container(
       height: height,
       width: double.infinity,
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
+        color: tokens.chartSurface,
+        borderRadius: BorderRadius.circular(10),
       ),
       child: CustomPaint(
         painter: _ScopePainter(
           samples: samples,
-          color: color ?? Theme.of(context).colorScheme.tertiary,
+          color: color ?? tokens.dataSecondary,
         ),
       ),
     );
@@ -297,6 +299,7 @@ class ReplayWaveformView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
     return LayoutBuilder(
       builder: (context, constraints) {
         void seekAt(double dx) {
@@ -318,10 +321,10 @@ class ReplayWaveformView extends StatelessWidget {
                 envelope: envelope,
                 speechFlags: speechFlags,
                 progress: progress.clamp(0.0, 1.0),
-                playedColor: scheme.primary,
-                remainingColor: scheme.primary.withValues(alpha: 0.3),
-                silencePlayedColor: scheme.outline,
-                silenceRemainingColor: scheme.outline.withValues(alpha: 0.3),
+                playedColor: tokens.dataPrimary,
+                remainingColor: tokens.dataPrimary.withValues(alpha: 0.3),
+                silencePlayedColor: tokens.silence,
+                silenceRemainingColor: tokens.silence.withValues(alpha: 0.35),
                 cursorColor: scheme.onSurface,
               ),
             ),
@@ -403,7 +406,8 @@ class _EnvelopePainter extends CustomPainter {
       oldDelegate.playedColor != playedColor;
 }
 
-/// Level meter with RMS bar, peak-hold tick, and a dB readout.
+/// Level meter with RMS bar, peak-hold tick, a dB readout, and a plain-text
+/// verdict a non-engineer can act on ("Good level", "Too quiet", "Clipping!").
 class DbMeter extends StatelessWidget {
   const DbMeter({
     super.key,
@@ -421,10 +425,19 @@ class DbMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
     final rmsDb = _toDb(rms);
     final label = rmsDb <= -79
         ? '-∞ dB'
         : '${rmsDb.toStringAsFixed(1)} dB';
+
+    final (verdict, verdictColor) = switch ((peak, rmsDb)) {
+      (>= 0.98, _) => ('Clipping!', tokens.statusCritical),
+      (_, > -12.0) => ('Loud', tokens.statusWarning),
+      (_, > -35.0) => ('Good level', tokens.statusGood),
+      (_, > -55.0) => ('Quiet', tokens.silence),
+      _ => ('Very quiet', tokens.silence),
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -436,16 +449,103 @@ class DbMeter extends StatelessWidget {
             painter: _MeterPainter(
               rms: rms,
               peakHold: peakHold,
-              barColor: peak > 0.9 ? scheme.error : scheme.primary,
-              trackColor: scheme.surfaceContainerHighest,
+              barColor: peak > 0.9 ? tokens.statusCritical : tokens.dataPrimary,
+              trackColor: tokens.chartSurface,
               holdColor: scheme.onSurface,
             ),
           ),
         ),
         const SizedBox(height: 4),
-        Text(
-          'RMS $label  ·  Peak ${(peak * 100).toStringAsFixed(0)}%',
-          style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+        Row(
+          children: [
+            Text(
+              'RMS $label  ·  Peak ${(peak * 100).toStringAsFixed(0)}%',
+              style:
+                  TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+            ),
+            const Spacer(),
+            Text(
+              verdict,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: verdictColor,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Speech-vs-silence summary: a split ratio bar with explicit text labels
+/// and legend swatches — used by both the recorder and the player.
+class SpeechRatioBar extends StatelessWidget {
+  const SpeechRatioBar({
+    super.key,
+    required this.speechFraction,
+    required this.speechLabel,
+    required this.silenceLabel,
+  });
+
+  /// 0.0–1.0 share of speech.
+  final double speechFraction;
+  final String speechLabel;
+  final String silenceLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.vani;
+    final fraction = speechFraction.clamp(0.0, 1.0);
+    final speechColor = tokens.dataPrimary;
+    final silenceColor = tokens.silence.withValues(alpha: 0.45);
+
+    Widget swatch(Color color) => Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: SizedBox(
+            height: 6,
+            child: Row(
+              children: [
+                // Min flex 1 on both sides — Expanded(flex: 0) is invalid.
+                Expanded(
+                  flex: (fraction * 998).round() + 1,
+                  child: ColoredBox(color: speechColor),
+                ),
+                Expanded(
+                  flex: ((1 - fraction) * 998).round() + 1,
+                  child: ColoredBox(color: silenceColor),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            swatch(speechColor),
+            const SizedBox(width: 4),
+            Text(
+              speechLabel,
+              style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+            ),
+            const SizedBox(width: 12),
+            swatch(silenceColor),
+            const SizedBox(width: 4),
+            Text(
+              silenceLabel,
+              style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+            ),
+          ],
         ),
       ],
     );

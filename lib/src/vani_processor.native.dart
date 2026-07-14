@@ -69,6 +69,59 @@ abstract class VaniProcessor extends HybridObject {
     int windowMs,
     double thresholdDb,
   );
+
+  // ── File editing ──
+
+  /// Copies the [startMs, endMs) range of a 16-bit PCM WAV into [outPath].
+  /// Resolves with the number of PCM data bytes written.
+  @nitroNativeAsync
+  Future<int> trimWav(String inPath, int startMs, int endMs, String outPath);
+
+  /// Appends [srcPath]'s PCM onto [dstPath] (sample rate/channels must
+  /// match). Resolves with [dstPath]'s new PCM data byte count.
+  @nitroNativeAsync
+  Future<int> appendWav(String dstPath, String srcPath);
+
+  // ── Buffer editing ──
+
+  /// Removes leading and trailing silence (windows below [thresholdDb])
+  /// from 16-bit mono PCM. Returns the trimmed copy.
+  @zeroCopy
+  Uint8List trimSilencePcm(
+    @zeroCopy Uint8List pcm,
+    int sampleRate,
+    int windowMs,
+    double thresholdDb,
+  );
+
+  /// Peak-normalizes 16-bit PCM so the loudest sample sits at
+  /// [targetPeakDb] dBFS (e.g. -1.0). Only ever amplifies up to the target;
+  /// already-louder audio is attenuated to it. Silence is returned as-is.
+  @zeroCopy
+  Uint8List normalizePcm(@zeroCopy Uint8List pcm, double targetPeakDb);
+
+  // ── File analysis (streaming — no whole-file load) ──
+
+  /// Peak envelope of a WAV file: [buckets] values 0.0–1.0, read in
+  /// windows so hour-long files don't need a full-buffer load.
+  @zeroCopy
+  Float32List computePeaks(String path, int buckets);
+
+  /// File variant of [detectSpeech]: one byte per [windowMs] window.
+  @zeroCopy
+  Uint8List detectSpeechFile(String path, int windowMs, double thresholdDb);
+
+  /// Log-mel spectrogram of 16-bit mono PCM: row-major
+  /// frames × [melBands] Float32 values (natural log of mel energy, floored
+  /// at -10). Frame count = 1 + (samples - fftSize) / hopSize.
+  @zeroCopy
+  Float32List computeMelSpectrogram(
+    @zeroCopy Uint8List pcm,
+    int sampleRate,
+    int fftSize,
+    int hopSize,
+    int melBands,
+  );
 }
 
 @hybridRecord

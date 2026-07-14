@@ -108,6 +108,13 @@ public protocol HybridVaniProcessorProtocol: AnyObject {
     func resamplePcm16(pcm: Data, fromRate: Int64, toRate: Int64) -> Data
     func computeSpectrum(pcm: Data, fftSize: Int64) -> [Float]
     func detectSpeech(pcm: Data, sampleRate: Int64, windowMs: Int64, thresholdDb: Double) -> Data
+    func trimWav(inPath: String, startMs: Int64, endMs: Int64, outPath: String) async throws -> Int64
+    func appendWav(dstPath: String, srcPath: String) async throws -> Int64
+    func trimSilencePcm(pcm: Data, sampleRate: Int64, windowMs: Int64, thresholdDb: Double) -> Data
+    func normalizePcm(pcm: Data, targetPeakDb: Double) -> Data
+    func computePeaks(path: String, buckets: Int64) -> [Float]
+    func detectSpeechFile(path: String, windowMs: Int64, thresholdDb: Double) -> Data
+    func computeMelSpectrogram(pcm: Data, sampleRate: Int64, fftSize: Int64, hopSize: Int64, melBands: Int64) -> [Float]
 }
 
 public class VaniProcessorRegistry {

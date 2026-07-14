@@ -21,6 +21,13 @@ class MockVaniProcessor : public HybridVaniProcessor {
     MOCK_METHOD(NitroCppBuffer, resamplePcm16, (const uint8_t* pcm, size_t pcm_length, int64_t fromRate, int64_t toRate), (override));
     MOCK_METHOD(NitroCppBuffer, computeSpectrum, (const uint8_t* pcm, size_t pcm_length, int64_t fftSize), (override));
     MOCK_METHOD(NitroCppBuffer, detectSpeech, (const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb), (override));
+    MOCK_METHOD(int64_t, trimWav, (const std::string& inPath, int64_t startMs, int64_t endMs, const std::string& outPath), (override));
+    MOCK_METHOD(int64_t, appendWav, (const std::string& dstPath, const std::string& srcPath), (override));
+    MOCK_METHOD(NitroCppBuffer, trimSilencePcm, (const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb), (override));
+    MOCK_METHOD(NitroCppBuffer, normalizePcm, (const uint8_t* pcm, size_t pcm_length, double targetPeakDb), (override));
+    MOCK_METHOD(NitroCppBuffer, computePeaks, (const std::string& path, int64_t buckets), (override));
+    MOCK_METHOD(NitroCppBuffer, detectSpeechFile, (const std::string& path, int64_t windowMs, double thresholdDb), (override));
+    MOCK_METHOD(NitroCppBuffer, computeMelSpectrogram, (const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t fftSize, int64_t hopSize, int64_t melBands), (override));
 };
 
 #endif // VANI_PROCESSOR_MOCK_G_H

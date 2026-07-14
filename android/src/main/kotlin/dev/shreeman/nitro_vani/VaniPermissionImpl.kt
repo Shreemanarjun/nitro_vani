@@ -2,7 +2,10 @@ package dev.shreeman.nitro_vani
 
 import android.Manifest.permission.RECORD_AUDIO
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.CopyOnWriteArraySet
@@ -104,6 +107,17 @@ class VaniPermissionImpl : HybridVaniPermissionSpec {
 
     override val permissionStream: Flow<MicPermissionStatus>
         get() = _permissionFlow
+
+    override suspend fun openSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", applicationContext.packageName, null),
+        )
+        val launcher = activity ?: applicationContext.also {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        launcher.startActivity(intent)
+    }
 
     private fun prefs() =
         applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

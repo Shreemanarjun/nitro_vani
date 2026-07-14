@@ -17,7 +17,7 @@ NITRO_EXPORT uint32_t vani_processor_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_processor_nitro_bridge_checksum(void) {
-    return "0abe3710f4d45a2c";
+    return "a32d2d4c5c423e60";
 }
 NITRO_EXPORT intptr_t vani_processor_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);
@@ -319,6 +319,190 @@ uint8_t* vani_processor_detect_speech(int64_t instanceId, uint8_t* pcm, size_t p
         int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
         if (_env == nullptr) {
             nitro_report_error("OutOfMemoryError", "detectSpeech: failed to allocate zero-copy return envelope", nullptr, nullptr);
+            return nullptr;
+        }
+        _env[0] = (int64_t)_res.size;
+        _env[1] = (int64_t)(intptr_t)(_res.data != nullptr ? _res.data : (const uint8_t*)_env);
+        _env[2] = 0;
+        return (uint8_t*)_env;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+void vani_processor_trim_wav(int64_t instanceId, const char* inPath, int64_t startMs, int64_t endMs, const char* outPath, NitroError* _nitro_err, int64_t dart_port) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) {
+        _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered.");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+        return;
+    }
+    try {
+        _impl->trimWav(std::string(inPath), startMs, endMs, std::string(outPath), _nitro_err, dart_port);
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    }
+}
+
+void vani_processor_append_wav(int64_t instanceId, const char* dstPath, const char* srcPath, NitroError* _nitro_err, int64_t dart_port) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) {
+        _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered.");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+        return;
+    }
+    try {
+        _impl->appendWav(std::string(dstPath), std::string(srcPath), _nitro_err, dart_port);
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    }
+}
+
+uint8_t* vani_processor_trim_silence_pcm(int64_t instanceId, uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->trimSilencePcm(pcm, static_cast<size_t>(pcm_length), sampleRate, windowMs, thresholdDb);
+        if (_res.size > (size_t)INT64_MAX || (_res.size > 0 && _res.data == nullptr)) {
+            nitro_report_error("ArgumentError", "trimSilencePcm: @zeroCopy return buffer has invalid data/size", nullptr, nullptr);
+            return nullptr;
+        }
+        int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
+        if (_env == nullptr) {
+            nitro_report_error("OutOfMemoryError", "trimSilencePcm: failed to allocate zero-copy return envelope", nullptr, nullptr);
+            return nullptr;
+        }
+        _env[0] = (int64_t)_res.size;
+        _env[1] = (int64_t)(intptr_t)(_res.data != nullptr ? _res.data : (const uint8_t*)_env);
+        _env[2] = 0;
+        return (uint8_t*)_env;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+uint8_t* vani_processor_normalize_pcm(int64_t instanceId, uint8_t* pcm, size_t pcm_length, double targetPeakDb, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->normalizePcm(pcm, static_cast<size_t>(pcm_length), targetPeakDb);
+        if (_res.size > (size_t)INT64_MAX || (_res.size > 0 && _res.data == nullptr)) {
+            nitro_report_error("ArgumentError", "normalizePcm: @zeroCopy return buffer has invalid data/size", nullptr, nullptr);
+            return nullptr;
+        }
+        int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
+        if (_env == nullptr) {
+            nitro_report_error("OutOfMemoryError", "normalizePcm: failed to allocate zero-copy return envelope", nullptr, nullptr);
+            return nullptr;
+        }
+        _env[0] = (int64_t)_res.size;
+        _env[1] = (int64_t)(intptr_t)(_res.data != nullptr ? _res.data : (const uint8_t*)_env);
+        _env[2] = 0;
+        return (uint8_t*)_env;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+uint8_t* vani_processor_compute_peaks(int64_t instanceId, const char* path, int64_t buckets, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->computePeaks(std::string(path), buckets);
+        if (_res.size > (size_t)INT64_MAX || (_res.size > 0 && _res.data == nullptr)) {
+            nitro_report_error("ArgumentError", "computePeaks: @zeroCopy return buffer has invalid data/size", nullptr, nullptr);
+            return nullptr;
+        }
+        int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
+        if (_env == nullptr) {
+            nitro_report_error("OutOfMemoryError", "computePeaks: failed to allocate zero-copy return envelope", nullptr, nullptr);
+            return nullptr;
+        }
+        _env[0] = (int64_t)_res.size;
+        _env[1] = (int64_t)(intptr_t)(_res.data != nullptr ? _res.data : (const uint8_t*)_env);
+        _env[2] = 0;
+        return (uint8_t*)_env;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+uint8_t* vani_processor_detect_speech_file(int64_t instanceId, const char* path, int64_t windowMs, double thresholdDb, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->detectSpeechFile(std::string(path), windowMs, thresholdDb);
+        if (_res.size > (size_t)INT64_MAX || (_res.size > 0 && _res.data == nullptr)) {
+            nitro_report_error("ArgumentError", "detectSpeechFile: @zeroCopy return buffer has invalid data/size", nullptr, nullptr);
+            return nullptr;
+        }
+        int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
+        if (_env == nullptr) {
+            nitro_report_error("OutOfMemoryError", "detectSpeechFile: failed to allocate zero-copy return envelope", nullptr, nullptr);
+            return nullptr;
+        }
+        _env[0] = (int64_t)_res.size;
+        _env[1] = (int64_t)(intptr_t)(_res.data != nullptr ? _res.data : (const uint8_t*)_env);
+        _env[2] = 0;
+        return (uint8_t*)_env;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+uint8_t* vani_processor_compute_mel_spectrogram(int64_t instanceId, uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t fftSize, int64_t hopSize, int64_t melBands, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->computeMelSpectrogram(pcm, static_cast<size_t>(pcm_length), sampleRate, fftSize, hopSize, melBands);
+        if (_res.size > (size_t)INT64_MAX || (_res.size > 0 && _res.data == nullptr)) {
+            nitro_report_error("ArgumentError", "computeMelSpectrogram: @zeroCopy return buffer has invalid data/size", nullptr, nullptr);
+            return nullptr;
+        }
+        int64_t* _env = (int64_t*)malloc(sizeof(int64_t) * 3);
+        if (_env == nullptr) {
+            nitro_report_error("OutOfMemoryError", "computeMelSpectrogram: failed to allocate zero-copy return envelope", nullptr, nullptr);
             return nullptr;
         }
         _env[0] = (int64_t)_res.size;

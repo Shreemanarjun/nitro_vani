@@ -40,4 +40,4 @@ elseif(UNIX AND NOT APPLE)
     target_link_libraries(${NITRO_MODULE_NAME} PRIVATE dl pthread)
 endif()
 
-# nitro bridge checksum: 6dc9aae91ef2f4e0
+# nitro bridge checksum: cb89e8972eff2ccc

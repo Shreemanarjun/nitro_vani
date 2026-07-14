@@ -487,6 +487,395 @@ public:
         }
         return {out, outBytes};
     }
+
+    // ── File editing ─────────────────────────────────────────────────────────
+
+    void trimWav(const std::string& inPath, int64_t startMs, int64_t endMs,
+                 const std::string& outPath, NitroError* _nitro_err,
+                 int64_t dartPort) override {
+        std::thread([inPath, startMs, endMs, outPath, _nitro_err, dartPort] {
+            try {
+                auto in = openFile(inPath, "rb");
+                const ParsedWav wav = parseWavHeader(in.get(), inPath);
+                if (wav.audioFormat != 1 || wav.bitsPerSample != 16) {
+                    throw std::runtime_error("Only 16-bit PCM WAV can be trimmed: " + inPath);
+                }
+                const uint64_t bytesPerMs =
+                    (uint64_t)wav.sampleRate * wav.channels * 2 / 1000;
+                const uint64_t frameSize = (uint64_t)wav.channels * 2;
+                auto toOffset = [&](int64_t ms) {
+                    uint64_t b = ms <= 0 ? 0 : (uint64_t)ms * bytesPerMs;
+                    b = b / frameSize * frameSize;
+                    return b > wav.dataBytes ? (uint64_t)wav.dataBytes : b;
+                };
+                const uint64_t begin = toOffset(startMs);
+                const uint64_t end = toOffset(endMs);
+                if (end <= begin) {
+                    throw std::runtime_error("trimWav: empty range " +
+                                             std::to_string(startMs) + ".." +
+                                             std::to_string(endMs) + " ms");
+                }
+                const uint64_t rangeBytes = end - begin;
+
+                auto out = openFile(outPath, "wb");
+                uint8_t header[kWavHeaderSize];
+                buildWavHeader(header, wav.sampleRate, wav.channels, 16,
+                               (uint32_t)rangeBytes);
+                if (std::fwrite(header, 1, kWavHeaderSize, out.get()) != kWavHeaderSize) {
+                    throw std::runtime_error("trimWav: header write failed");
+                }
+                if (std::fseek(in.get(), wav.dataOffset + (long)begin, SEEK_SET) != 0) {
+                    throw std::runtime_error("trimWav: seek failed in " + inPath);
+                }
+                std::vector<uint8_t> buf(64 * 1024);
+                uint64_t remaining = rangeBytes;
+                while (remaining > 0) {
+                    const size_t want =
+                        remaining < buf.size() ? (size_t)remaining : buf.size();
+                    const size_t got = std::fread(buf.data(), 1, want, in.get());
+                    if (got == 0) throw std::runtime_error("trimWav: truncated input");
+                    if (std::fwrite(buf.data(), 1, got, out.get()) != got) {
+                        throw std::runtime_error("trimWav: write failed");
+                    }
+                    remaining -= got;
+                }
+                postInt64(dartPort, (int64_t)rangeBytes);
+            } catch (const std::exception& e) {
+                fillError(_nitro_err, "IOError", e.what());
+                postNull(dartPort);
+            }
+        }).detach();
+    }
+
+    void appendWav(const std::string& dstPath, const std::string& srcPath,
+                   NitroError* _nitro_err, int64_t dartPort) override {
+        std::thread([dstPath, srcPath, _nitro_err, dartPort] {
+            try {
+                ParsedWav dst;
+                {
+                    auto probe = openFile(dstPath, "rb");
+                    dst = parseWavHeader(probe.get(), dstPath);
+                    std::fseek(probe.get(), 0, SEEK_END);
+                    const long fileSize = std::ftell(probe.get());
+                    if ((uint64_t)fileSize !=
+                        (uint64_t)dst.dataOffset + dst.dataBytes) {
+                        throw std::runtime_error(
+                            "appendWav: data chunk is not last in " + dstPath);
+                    }
+                }
+                auto src = openFile(srcPath, "rb");
+                const ParsedWav srcWav = parseWavHeader(src.get(), srcPath);
+                if (dst.audioFormat != 1 || srcWav.audioFormat != 1 ||
+                    dst.bitsPerSample != 16 || srcWav.bitsPerSample != 16) {
+                    throw std::runtime_error("appendWav: only 16-bit PCM WAV");
+                }
+                if (dst.sampleRate != srcWav.sampleRate ||
+                    dst.channels != srcWav.channels) {
+                    throw std::runtime_error(
+                        "appendWav: format mismatch (" +
+                        std::to_string(dst.sampleRate) + "Hz/" +
+                        std::to_string(dst.channels) + "ch vs " +
+                        std::to_string(srcWav.sampleRate) + "Hz/" +
+                        std::to_string(srcWav.channels) + "ch)");
+                }
+
+                auto out = openFile(dstPath, "r+b");
+                if (std::fseek(out.get(), dst.dataOffset + (long)dst.dataBytes,
+                               SEEK_SET) != 0 ||
+                    std::fseek(src.get(), srcWav.dataOffset, SEEK_SET) != 0) {
+                    throw std::runtime_error("appendWav: seek failed");
+                }
+                std::vector<uint8_t> buf(64 * 1024);
+                uint64_t remaining = srcWav.dataBytes;
+                while (remaining > 0) {
+                    const size_t want =
+                        remaining < buf.size() ? (size_t)remaining : buf.size();
+                    const size_t got = std::fread(buf.data(), 1, want, src.get());
+                    if (got == 0) throw std::runtime_error("appendWav: truncated source");
+                    if (std::fwrite(buf.data(), 1, got, out.get()) != got) {
+                        throw std::runtime_error("appendWav: write failed");
+                    }
+                    remaining -= got;
+                }
+                const uint64_t newBytes =
+                    (uint64_t)dst.dataBytes + srcWav.dataBytes;
+                uint8_t header[kWavHeaderSize];
+                buildWavHeader(header, dst.sampleRate, dst.channels, 16,
+                               newBytes > UINT32_MAX ? UINT32_MAX
+                                                     : (uint32_t)newBytes);
+                // Canonical 44-byte layout is required for the header patch.
+                if (dst.dataOffset != (long)kWavHeaderSize) {
+                    throw std::runtime_error(
+                        "appendWav: non-canonical WAV header in " + dstPath);
+                }
+                if (std::fseek(out.get(), 0, SEEK_SET) != 0 ||
+                    std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
+                        kWavHeaderSize ||
+                    std::fflush(out.get()) != 0) {
+                    throw std::runtime_error("appendWav: header patch failed");
+                }
+                postInt64(dartPort, (int64_t)newBytes);
+            } catch (const std::exception& e) {
+                fillError(_nitro_err, "IOError", e.what());
+                postNull(dartPort);
+            }
+        }).detach();
+    }
+
+    // ── Buffer editing ───────────────────────────────────────────────────────
+
+    NitroCppBuffer trimSilencePcm(const uint8_t* pcm, size_t pcm_length,
+                                  int64_t sampleRate, int64_t windowMs,
+                                  double thresholdDb) override {
+        if (sampleRate <= 0 || windowMs <= 0) {
+            throw std::runtime_error("Invalid sampleRate/windowMs for trimSilencePcm");
+        }
+        const size_t sampleCount = pcm_length / 2;
+        const size_t windowSamples =
+            (size_t)((int64_t)sampleRate * windowMs / 1000);
+        if (windowSamples == 0) throw std::runtime_error("windowMs too small");
+        const size_t windows =
+            sampleCount == 0 ? 0 : (sampleCount + windowSamples - 1) / windowSamples;
+
+        auto windowIsSpeech = [&](size_t w) {
+            const size_t begin = w * windowSamples;
+            const size_t end = begin + windowSamples < sampleCount
+                ? begin + windowSamples
+                : sampleCount;
+            double sumSquares = 0.0;
+            for (size_t i = begin; i < end; i++) {
+                int16_t s;
+                std::memcpy(&s, pcm + i * 2, 2);
+                const double v = (double)s / 32768.0;
+                sumSquares += v * v;
+            }
+            const size_t count = end - begin;
+            const double rms = count ? std::sqrt(sumSquares / (double)count) : 0.0;
+            const double db = rms <= 1e-9 ? -180.0 : 20.0 * std::log10(rms);
+            return db > thresholdDb;
+        };
+
+        size_t first = windows, last = 0;
+        for (size_t w = 0; w < windows; w++) {
+            if (windowIsSpeech(w)) {
+                if (first == windows) first = w;
+                last = w;
+            }
+        }
+        if (first == windows) { // all silence
+            uint8_t* out = (uint8_t*)std::malloc(1);
+            if (!out) throw std::runtime_error("Out of memory in trimSilencePcm");
+            return {out, 0};
+        }
+        const size_t beginSample = first * windowSamples;
+        size_t endSample = (last + 1) * windowSamples;
+        if (endSample > sampleCount) endSample = sampleCount;
+        const size_t bytes = (endSample - beginSample) * 2;
+        uint8_t* out = (uint8_t*)std::malloc(bytes ? bytes : 1);
+        if (!out) throw std::runtime_error("Out of memory in trimSilencePcm");
+        std::memcpy(out, pcm + beginSample * 2, bytes);
+        return {out, bytes};
+    }
+
+    NitroCppBuffer normalizePcm(const uint8_t* pcm, size_t pcm_length,
+                                double targetPeakDb) override {
+        const size_t sampleCount = pcm_length / 2;
+        double peak = 0.0;
+        for (size_t i = 0; i < sampleCount; i++) {
+            int16_t s;
+            std::memcpy(&s, pcm + i * 2, 2);
+            const double a = std::fabs((double)s / 32768.0);
+            if (a > peak) peak = a;
+        }
+        uint8_t* out = (uint8_t*)std::malloc(pcm_length ? pcm_length : 1);
+        if (!out) throw std::runtime_error("Out of memory in normalizePcm");
+        if (peak <= 1e-6) { // silence: nothing to normalize
+            std::memcpy(out, pcm, pcm_length);
+            return {out, pcm_length};
+        }
+        const double target = std::pow(10.0, targetPeakDb / 20.0);
+        const double gain = target / peak;
+        for (size_t i = 0; i < sampleCount; i++) {
+            int16_t s;
+            std::memcpy(&s, pcm + i * 2, 2);
+            double v = (double)s * gain;
+            if (v > 32767.0) v = 32767.0;
+            if (v < -32768.0) v = -32768.0;
+            const int16_t scaled = (int16_t)v;
+            std::memcpy(out + i * 2, &scaled, 2);
+        }
+        return {out, pcm_length};
+    }
+
+    // ── File analysis (streaming) ────────────────────────────────────────────
+
+    NitroCppBuffer computePeaks(const std::string& path,
+                                int64_t buckets) override {
+        if (buckets <= 0 || buckets > 100000) {
+            throw std::runtime_error("Invalid bucket count: " + std::to_string(buckets));
+        }
+        auto file = openFile(path, "rb");
+        const ParsedWav wav = parseWavHeader(file.get(), path);
+        if (wav.audioFormat != 1 || wav.bitsPerSample != 16) {
+            throw std::runtime_error("Only 16-bit PCM WAV is supported: " + path);
+        }
+        if (std::fseek(file.get(), wav.dataOffset, SEEK_SET) != 0) {
+            throw std::runtime_error("Seek failed in '" + path + "'");
+        }
+        const uint64_t totalSamples = wav.dataBytes / 2;
+        float* out = (float*)std::calloc((size_t)buckets, sizeof(float));
+        if (!out) throw std::runtime_error("Out of memory in computePeaks");
+        if (totalSamples == 0) return {(const uint8_t*)out, (size_t)buckets * 4};
+
+        std::vector<uint8_t> buf(64 * 1024);
+        uint64_t sampleIndex = 0, remaining = wav.dataBytes;
+        while (remaining > 0) {
+            const size_t want =
+                remaining < buf.size() ? (size_t)remaining : buf.size();
+            const size_t got = std::fread(buf.data(), 1, want & ~(size_t)1, file.get());
+            if (got < 2) break;
+            const size_t samples = got / 2;
+            for (size_t i = 0; i < samples; i++) {
+                int16_t s;
+                std::memcpy(&s, buf.data() + i * 2, 2);
+                const float a = (float)std::fabs((double)s / 32768.0);
+                const size_t b =
+                    (size_t)((sampleIndex + i) * (uint64_t)buckets / totalSamples);
+                const size_t idx = b < (size_t)buckets ? b : (size_t)buckets - 1;
+                if (a > out[idx]) out[idx] = a;
+            }
+            sampleIndex += samples;
+            remaining -= got;
+        }
+        return {(const uint8_t*)out, (size_t)buckets * 4};
+    }
+
+    NitroCppBuffer detectSpeechFile(const std::string& path, int64_t windowMs,
+                                    double thresholdDb) override {
+        auto file = openFile(path, "rb");
+        const ParsedWav wav = parseWavHeader(file.get(), path);
+        if (wav.audioFormat != 1 || wav.bitsPerSample != 16) {
+            throw std::runtime_error("Only 16-bit PCM WAV is supported: " + path);
+        }
+        if (windowMs <= 0) throw std::runtime_error("Invalid windowMs");
+        if (std::fseek(file.get(), wav.dataOffset, SEEK_SET) != 0) {
+            throw std::runtime_error("Seek failed in '" + path + "'");
+        }
+        const uint64_t windowSamples =
+            (uint64_t)wav.sampleRate * wav.channels * windowMs / 1000;
+        if (windowSamples == 0) throw std::runtime_error("windowMs too small");
+        const uint64_t totalSamples = wav.dataBytes / 2;
+        const uint64_t windows =
+            totalSamples == 0 ? 0 : (totalSamples + windowSamples - 1) / windowSamples;
+
+        uint8_t* flags = (uint8_t*)std::malloc(windows ? (size_t)windows : 1);
+        if (!flags) throw std::runtime_error("Out of memory in detectSpeechFile");
+        std::vector<uint8_t> buf((size_t)windowSamples * 2);
+        for (uint64_t w = 0; w < windows; w++) {
+            const size_t got = std::fread(buf.data(), 1, buf.size(), file.get());
+            const size_t samples = got / 2;
+            double sumSquares = 0.0;
+            for (size_t i = 0; i < samples; i++) {
+                int16_t s;
+                std::memcpy(&s, buf.data() + i * 2, 2);
+                const double v = (double)s / 32768.0;
+                sumSquares += v * v;
+            }
+            const double rms =
+                samples ? std::sqrt(sumSquares / (double)samples) : 0.0;
+            const double db = rms <= 1e-9 ? -180.0 : 20.0 * std::log10(rms);
+            flags[w] = db > thresholdDb ? 1 : 0;
+            if (got < buf.size()) {
+                for (uint64_t rest = w + 1; rest < windows; rest++) flags[rest] = 0;
+                break;
+            }
+        }
+        for (uint64_t w = 1; w + 1 < windows; w++) {
+            if (!flags[w] && flags[w - 1] && flags[w + 1]) flags[w] = 1;
+        }
+        return {flags, (size_t)windows};
+    }
+
+    NitroCppBuffer computeMelSpectrogram(const uint8_t* pcm, size_t pcm_length,
+                                         int64_t sampleRate, int64_t fftSize,
+                                         int64_t hopSize,
+                                         int64_t melBands) override {
+        if (fftSize < 64 || fftSize > 8192 || (fftSize & (fftSize - 1)) != 0) {
+            throw std::runtime_error("fftSize must be a power of two in 64..8192");
+        }
+        if (sampleRate <= 0 || hopSize <= 0 || melBands < 4 || melBands > 128) {
+            throw std::runtime_error("Invalid sampleRate/hopSize/melBands");
+        }
+        const size_t n = (size_t)fftSize;
+        const size_t samples = pcm_length / 2;
+        const size_t frames =
+            samples >= n ? 1 + (samples - n) / (size_t)hopSize : 0;
+        if (frames == 0) {
+            uint8_t* empty = (uint8_t*)std::malloc(1);
+            if (!empty) throw std::runtime_error("Out of memory");
+            return {empty, 0};
+        }
+
+        // Hann window and triangular mel filterbank (HTK mel scale).
+        std::vector<double> window(n);
+        for (size_t i = 0; i < n; i++) {
+            window[i] = 0.5 * (1.0 - std::cos(2.0 * 3.14159265358979323846 *
+                                              (double)i / (double)(n - 1)));
+        }
+        auto hzToMel = [](double hz) { return 2595.0 * std::log10(1.0 + hz / 700.0); };
+        auto melToHz = [](double mel) {
+            return 700.0 * (std::pow(10.0, mel / 2595.0) - 1.0);
+        };
+        const size_t bins = n / 2;
+        const double melLo = hzToMel(0.0);
+        const double melHi = hzToMel((double)sampleRate / 2.0);
+        std::vector<double> centerBin(melBands + 2);
+        for (int64_t m = 0; m < melBands + 2; m++) {
+            const double hz =
+                melToHz(melLo + (melHi - melLo) * (double)m / (double)(melBands + 1));
+            centerBin[(size_t)m] = hz * (double)n / (double)sampleRate;
+        }
+
+        float* out =
+            (float*)std::malloc(frames * (size_t)melBands * sizeof(float));
+        if (!out) throw std::runtime_error("Out of memory in computeMelSpectrogram");
+
+        std::vector<double> re(n), im(n), power(bins);
+        for (size_t f = 0; f < frames; f++) {
+            const size_t start = f * (size_t)hopSize;
+            for (size_t i = 0; i < n; i++) {
+                int16_t s;
+                std::memcpy(&s, pcm + (start + i) * 2, 2);
+                re[i] = ((double)s / 32768.0) * window[i];
+                im[i] = 0.0;
+            }
+            fftRadix2(re.data(), im.data(), n);
+            for (size_t k = 0; k < bins; k++) {
+                power[k] = re[k] * re[k] + im[k] * im[k];
+            }
+            for (int64_t m = 0; m < melBands; m++) {
+                const double lo = centerBin[(size_t)m];
+                const double mid = centerBin[(size_t)m + 1];
+                const double hi = centerBin[(size_t)m + 2];
+                double energy = 0.0;
+                const size_t kLo = lo < 0 ? 0 : (size_t)lo;
+                for (size_t k = kLo; k < bins && (double)k <= hi; k++) {
+                    const double kk = (double)k;
+                    double weight = 0.0;
+                    if (kk >= lo && kk <= mid && mid > lo) {
+                        weight = (kk - lo) / (mid - lo);
+                    } else if (kk > mid && kk <= hi && hi > mid) {
+                        weight = (hi - kk) / (hi - mid);
+                    }
+                    energy += weight * power[k];
+                }
+                double v = std::log(energy + 1e-10);
+                if (v < -10.0) v = -10.0;
+                out[f * (size_t)melBands + (size_t)m] = (float)v;
+            }
+        }
+        return {(const uint8_t*)out, frames * (size_t)melBands * sizeof(float)};
+    }
 };
 
 VaniProcessorImpl g_processorImpl;

@@ -92,7 +92,7 @@ class _VaniPermissionImpl extends VaniPermission {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_permission',
-      '6dc9aae91ef2f4e0',
+      'cb89e8972eff2ccc',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_permission_nitro_bridge_checksum',
@@ -139,6 +139,11 @@ class _VaniPermissionImpl extends VaniPermission {
         Void Function(Int64, Pointer<NitroErrorFfi>, Int64),
         void Function(int, Pointer<NitroErrorFfi>, int)
       >('vani_permission_request_permission');
+  late final void Function(int, Pointer<NitroErrorFfi>, int) _openSettingsPtr =
+      _dylib.lookupFunction<
+        Void Function(Int64, Pointer<NitroErrorFfi>, Int64),
+        void Function(int, Pointer<NitroErrorFfi>, int)
+      >('vani_permission_open_settings');
   late final int Function(int, Pointer<NitroErrorFfi>)
   _getCurrentPermissionStatusPtr = _dylib
       .lookup<NativeFunction<Int64 Function(Int64, Pointer<NitroErrorFfi>)>>(
@@ -215,6 +220,23 @@ class _VaniPermissionImpl extends VaniPermission {
         return ((raw) => (raw as int).toMicPermissionStatus())(raw);
       },
       methodName: 'requestPermission',
+    );
+  }
+
+  @override
+  Future<void> openSettings() {
+    checkDisposed();
+    final _nitroErr = calloc<NitroErrorFfi>();
+    return NitroRuntime.openNativeAsync<void>(
+      call: (port) => _openSettingsPtr(_instanceId, _nitroErr, port),
+      unpack: (raw) {
+        NitroRuntime.throwIfOutParamErrorAndFree(
+          _nitroErr,
+          nativeFree: _nitroFree,
+        );
+        return ((_) {})(raw);
+      },
+      methodName: 'openSettings',
     );
   }
 

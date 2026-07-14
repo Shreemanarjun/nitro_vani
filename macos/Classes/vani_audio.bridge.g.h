@@ -35,6 +35,15 @@ typedef struct { uint8_t hasValue; uint8_t  value; } NitroOptBool;
 #pragma pack(pop)
 #endif
 
+// --- Enums ---
+typedef enum {
+  AUDIOSESSIONEVENT_INTERRUPTION_BEGAN = 0,
+  AUDIOSESSIONEVENT_INTERRUPTION_ENDED = 1,
+  AUDIOSESSIONEVENT_DEVICE_CONNECTED = 2,
+  AUDIOSESSIONEVENT_DEVICE_DISCONNECTED = 3,
+  AUDIOSESSIONEVENT_ROUTE_CHANGED = 4,
+} AudioSessionEvent;
+
 // --- Structs ---
 #ifndef NITRO_STRUCT_PCMCHUNK_DEFINED
 #define NITRO_STRUCT_PCMCHUNK_DEFINED
@@ -72,6 +81,11 @@ NITRO_EXPORT void vani_audio_stop_replay(int64_t instanceId, NitroError* _nitro_
 NITRO_EXPORT void vani_audio_pause_replay(int64_t instanceId, NitroError* _nitro_err);
 NITRO_EXPORT void vani_audio_resume_replay(int64_t instanceId, NitroError* _nitro_err);
 NITRO_EXPORT void vani_audio_seek_replay(int64_t instanceId, int64_t positionMs, NitroError* _nitro_err, int64_t dart_port);
+NITRO_EXPORT void vani_audio_set_replay_speed(int64_t instanceId, double speed, NitroError* _nitro_err, int64_t dart_port);
+NITRO_EXPORT void vani_audio_set_replay_volume(int64_t instanceId, double volume, NitroError* _nitro_err);
+NITRO_EXPORT void vani_audio_get_input_devices(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port);
+NITRO_EXPORT void vani_audio_set_input_device(int64_t instanceId, const char* deviceId, NitroError* _nitro_err, int64_t dart_port);
+NITRO_EXPORT void vani_audio_set_capture_processing(int64_t instanceId, int8_t noiseSuppression, int8_t echoCancellation, int8_t autoGain, NitroError* _nitro_err);
 
 // Properties
 NITRO_EXPORT int8_t vani_audio_get_is_capturing(int64_t instanceId, NitroError* _nitro_err);
@@ -85,6 +99,9 @@ NITRO_EXPORT void vani_audio_release_pcm_stream_stream(int64_t dart_port);
 // Stream<PcmChunk> replayStream
 NITRO_EXPORT void vani_audio_register_replay_stream_stream(int64_t instanceId, int64_t dart_port);
 NITRO_EXPORT void vani_audio_release_replay_stream_stream(int64_t dart_port);
+// Stream<AudioSessionEvent> audioEvents
+NITRO_EXPORT void vani_audio_register_audio_events_stream(int64_t instanceId, int64_t dart_port);
+NITRO_EXPORT void vani_audio_release_audio_events_stream(int64_t dart_port);
 
 // Struct release functions
 NITRO_EXPORT void vani_audio_release_PcmChunk(void* ptr);

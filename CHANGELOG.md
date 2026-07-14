@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.3.0
+
+End-user experience batch — every Tier 1/Tier 2 API from the roadmap, plus
+the mel spectrogram from Tier 3.
+
+### VaniPermission
+* `openSettings()` — deep-links to the OS page that can fix `deniedForever`
+  (app settings on Android/iOS, the Microphone privacy pane on macOS and
+  Windows, no-op on Linux).
+
+### VaniAudio
+* `setReplaySpeed(0.5–2.0)` — pitch-preserving on Android (PlaybackParams,
+  with a verified varispeed fallback where Sonic is unavailable) and Apple
+  (AVAudioUnitTimePitch); varispeed on desktop miniaudio.
+* `setReplayVolume(0.0–1.0)`.
+* `getInputDevices()` / `setInputDevice(id)` — capture-device enumeration and
+  selection (AudioManager, AVAudioSession/AVCaptureDevice + CoreAudio UID
+  translation on macOS, miniaudio device ids on desktop).
+* `audioEvents` stream — interruptions, device connect/disconnect, route
+  changes; the example auto-pauses capture/replay on disruptive events.
+* `setCaptureProcessing(ns, aec, agc)` — Android per-effect
+  (NoiseSuppressor/AEC/AGC), Apple voice-processing mode, desktop no-op.
+
+### VaniProcessor (shared C++)
+* `trimWav`, `appendWav` — file editing with header patching and range
+  validation.
+* `trimSilencePcm`, `normalizePcm` — VAD-based edge trimming and peak
+  normalization.
+* `computePeaks`, `detectSpeechFile` — streaming file analysis (no
+  whole-file load).
+* `computeMelSpectrogram` — log-mel frames from the radix-2 FFT (HTK scale),
+  the stepping stone to on-device speech models.
+
+### Example / tooling
+* Player speed chip, input-device picker, "Open Settings" button, auto-pause
+  on audio session events.
+* SPM targets now use relative-path *forwarders* for the processor impl and
+  generated headers — fixes a vtable-mismatch SIGBUS caused by stale copies
+  after regeneration.
+* Suites grown to 25 Patrol / 26 integration tests — green on Android
+  emulator, macOS, and iOS simulator.
+
 ## 0.2.0
 
 Player, DSP, and VAD update.

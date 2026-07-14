@@ -95,6 +95,48 @@ public:
         throw std::runtime_error("Not implemented: detectSpeech");
         // return { nullptr, 0 };
     }
+
+    void trimWav(const std::string& inPath, int64_t startMs, int64_t endMs, const std::string& outPath, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: trimWav");
+    }
+
+    void appendWav(const std::string& dstPath, const std::string& srcPath, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: appendWav");
+    }
+
+    NitroCppBuffer trimSilencePcm(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb) override {
+        // TODO: implement trimSilencePcm
+        throw std::runtime_error("Not implemented: trimSilencePcm");
+        // return { nullptr, 0 };
+    }
+
+    NitroCppBuffer normalizePcm(const uint8_t* pcm, size_t pcm_length, double targetPeakDb) override {
+        // TODO: implement normalizePcm
+        throw std::runtime_error("Not implemented: normalizePcm");
+        // return { nullptr, 0 };
+    }
+
+    NitroCppBuffer computePeaks(const std::string& path, int64_t buckets) override {
+        // TODO: implement computePeaks
+        throw std::runtime_error("Not implemented: computePeaks");
+        // return { nullptr, 0 };
+    }
+
+    NitroCppBuffer detectSpeechFile(const std::string& path, int64_t windowMs, double thresholdDb) override {
+        // TODO: implement detectSpeechFile
+        throw std::runtime_error("Not implemented: detectSpeechFile");
+        // return { nullptr, 0 };
+    }
+
+    NitroCppBuffer computeMelSpectrogram(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t fftSize, int64_t hopSize, int64_t melBands) override {
+        // TODO: implement computeMelSpectrogram
+        throw std::runtime_error("Not implemented: computeMelSpectrogram");
+        // return { nullptr, 0 };
+    }
 };
 
 // ── Registration ─────────────────────────────────────────────────────────────

@@ -223,6 +223,8 @@ public:
     virtual void checkPermission(NitroError* _nitro_err, int64_t dartPort) = 0;
     // source: vani_permission.native.dart:29
     virtual void requestPermission(NitroError* _nitro_err, int64_t dartPort) = 0;
+    // source: vani_permission.native.dart:44
+    virtual void openSettings(NitroError* _nitro_err, int64_t dartPort) = 0;
 
     // ── Properties ───────────────────────────────────────────────────────
     virtual MicPermissionStatus get_currentPermissionStatus() const = 0;

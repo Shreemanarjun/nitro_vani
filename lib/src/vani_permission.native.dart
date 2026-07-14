@@ -35,6 +35,13 @@ abstract class VaniPermission extends HybridObject {
   /// (prompt results, Settings toggles).
   @NitroStream(backpressure: Backpressure.block)
   Stream<MicPermissionStatus> get permissionStream;
+
+  /// Opens the OS settings page where the user can change the microphone
+  /// permission — the only recovery path from [MicPermissionStatus.deniedForever].
+  /// Android: app details; iOS: app settings; macOS/Windows: the system
+  /// microphone privacy pane; Linux: no-op.
+  @nitroNativeAsync
+  Future<void> openSettings();
 }
 
 @HybridEnum()

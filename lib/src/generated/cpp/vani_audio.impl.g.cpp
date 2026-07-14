@@ -88,6 +88,34 @@ public:
         throw std::runtime_error("Not implemented: seekReplay");
     }
 
+    void setReplaySpeed(double speed, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: setReplaySpeed");
+    }
+
+    void setReplayVolume(double volume) override {
+        // TODO: implement setReplayVolume
+        throw std::runtime_error("Not implemented: setReplayVolume");
+    }
+
+    void getInputDevices(NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: getInputDevices");
+    }
+
+    void setInputDevice(const std::string& deviceId, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: setInputDevice");
+    }
+
+    void setCaptureProcessing(bool noiseSuppression, bool echoCancellation, bool autoGain) override {
+        // TODO: implement setCaptureProcessing
+        throw std::runtime_error("Not implemented: setCaptureProcessing");
+    }
+
     // ── Properties ───────────────────────────────────────────────────────────
 
     bool get_isCapturing() const override {
@@ -115,6 +143,7 @@ public:
     //
     //   std::thread([this]{ emit_pcmStream(/* PcmChunk value */); }).detach();
     //   std::thread([this]{ emit_replayStream(/* PcmChunk value */); }).detach();
+    //   std::thread([this]{ emit_audioEvents(/* AudioSessionEvent value */); }).detach();
 };
 
 // ── Registration ─────────────────────────────────────────────────────────────

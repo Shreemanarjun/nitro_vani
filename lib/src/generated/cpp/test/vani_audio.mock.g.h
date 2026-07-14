@@ -20,6 +20,11 @@ class MockVaniAudio : public HybridVaniAudio {
     MOCK_METHOD(void, pauseReplay, (), (override));
     MOCK_METHOD(void, resumeReplay, (), (override));
     MOCK_METHOD(void, seekReplay, (int64_t positionMs), (override));
+    MOCK_METHOD(void, setReplaySpeed, (double speed), (override));
+    MOCK_METHOD(void, setReplayVolume, (double volume), (override));
+    MOCK_METHOD(NitroCppBuffer, getInputDevices, (), (override));
+    MOCK_METHOD(void, setInputDevice, (const std::string& deviceId), (override));
+    MOCK_METHOD(void, setCaptureProcessing, (bool noiseSuppression, bool echoCancellation, bool autoGain), (override));
     MOCK_METHOD(bool, get_isCapturing, (), (const, override));
     MOCK_METHOD(bool, get_isReplaying, (), (const, override));
     MOCK_METHOD(int64_t, get_replayPositionMs, (), (const, override));

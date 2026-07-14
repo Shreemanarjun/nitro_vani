@@ -9,12 +9,24 @@
 
 #include "dart_api_dl.h"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
 namespace {
 
 void postStatus(int64_t dartPort, MicPermissionStatus status) {
     Dart_CObject obj;
     obj.type = Dart_CObject_kInt64;
     obj.value.as_int64 = (int64_t)status;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+void postNull(int64_t dartPort) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kNull;
     Dart_PostCObject_DL(dartPort, &obj);
 }
 
@@ -32,6 +44,15 @@ public:
         return MICPERMISSIONSTATUS_GRANTED;
     }
     // permissionStream never emits on desktop — the status cannot change.
+
+    void openSettings(NitroError* /*_nitro_err*/, int64_t dartPort) override {
+#if defined(_WIN32)
+        ShellExecuteA(nullptr, "open", "ms-settings:privacy-microphone",
+                      nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+        // Linux has no standard microphone privacy pane — documented no-op.
+        postNull(dartPort);
+    }
 };
 
 VaniPermissionDesktopImpl g_permissionImpl;

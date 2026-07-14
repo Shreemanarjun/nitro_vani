@@ -1,6 +1,11 @@
 import AVFoundation
 import Combine
 import Foundation
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// Native implementation of HybridVaniPermissionProtocol (iOS + macOS).
 /// Keep ios/Classes and macos/Classes copies of this file identical.
@@ -49,5 +54,23 @@ public class VaniPermissionImpl: NSObject, HybridVaniPermissionProtocol {
         let status: MicPermissionStatus = granted ? .granted : .deniedForever
         _permissionSubject.send(status)
         return status
+    }
+
+    public func openSettings() async throws {
+        #if os(iOS)
+        await MainActor.run {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        }
+        #elseif os(macOS)
+        await MainActor.run {
+            let pane = "x-apple.systempreferences:com.apple.preference.security"
+                + "?Privacy_Microphone"
+            if let url = URL(string: pane) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        #endif
     }
 }

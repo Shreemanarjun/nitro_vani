@@ -63,6 +63,7 @@ NITRO_EXPORT void* vani_permission_nitro_alloc(size_t size);
 // Methods
 NITRO_EXPORT void vani_permission_check_permission(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port);
 NITRO_EXPORT void vani_permission_request_permission(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port);
+NITRO_EXPORT void vani_permission_open_settings(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port);
 
 // Properties
 NITRO_EXPORT int64_t vani_permission_get_current_permission_status(int64_t instanceId, NitroError* _nitro_err);

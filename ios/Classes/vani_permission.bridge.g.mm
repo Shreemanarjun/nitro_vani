@@ -23,7 +23,7 @@ NITRO_EXPORT uint32_t vani_permission_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_permission_nitro_bridge_checksum(void) {
-    return "6dc9aae91ef2f4e0";
+    return "cb89e8972eff2ccc";
 }
 NITRO_EXPORT intptr_t vani_permission_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);
@@ -66,6 +66,7 @@ static jmethodID g_mid_create_instance_call = nullptr;
 static jmethodID g_mid_destroy_instance_call = nullptr;
 static jmethodID g_mid_checkPermission_call = nullptr;
 static jmethodID g_mid_requestPermission_call = nullptr;
+static jmethodID g_mid_openSettings_call = nullptr;
 static jmethodID g_mid_vani_permission_get_current_permission_status_call = nullptr;
 static jmethodID g_mid_vani_permission_register_permission_stream_stream_call = nullptr;
 static jmethodID g_mid_vani_permission_release_permission_stream_stream_call = nullptr;
@@ -206,6 +207,21 @@ void vani_permission_request_permission(int64_t instanceId, NitroError* _nitro_e
     env->PopLocalFrame(nullptr);
 }
 
+void vani_permission_open_settings(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) { return; }
+    jmethodID methodId = g_mid_openSettings_call;
+    if (methodId == nullptr) { LOGE("Method not found: openSettings_call sig=(JJJ)V"); return; }
+
+    vani_permission_clear_error();
+    if (env->PushLocalFrame(16) != 0) { return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, (jlong)instanceId, (jlong)(uintptr_t)_nitro_err, (jlong)dart_port);
+    if (env->ExceptionCheck()) {
+        nitro_report_jni_exception(env, env->ExceptionOccurred(), nullptr);
+    }
+    env->PopLocalFrame(nullptr);
+}
+
 int64_t vani_permission_get_current_permission_status(int64_t instanceId, NitroError* _nitro_err) {
     if (_nitro_err) { _nitro_err->hasError = 0; }
     JNIEnv* env = GetEnv();
@@ -272,6 +288,8 @@ JNIEXPORT void JNICALL Java_nitro_vani_1permission_1module_VaniPermissionJniBrid
         if (!g_mid_checkPermission_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: checkPermission_call sig=(JJJ)V"); }
         g_mid_requestPermission_call = env->GetStaticMethodID(g_bridgeClass, "requestPermission_call", "(JJJ)V");
         if (!g_mid_requestPermission_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: requestPermission_call sig=(JJJ)V"); }
+        g_mid_openSettings_call = env->GetStaticMethodID(g_bridgeClass, "openSettings_call", "(JJJ)V");
+        if (!g_mid_openSettings_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: openSettings_call sig=(JJJ)V"); }
         g_mid_vani_permission_get_current_permission_status_call = env->GetStaticMethodID(g_bridgeClass, "vani_permission_get_current_permission_status_call", "(J)J");
         if (!g_mid_vani_permission_get_current_permission_status_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: vani_permission_get_current_permission_status_call sig=(J)J"); }
         g_mid_vani_permission_register_permission_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "vani_permission_register_permission_stream_stream_call", "(JJ)V");
@@ -410,6 +428,12 @@ void vani_permission_request_permission(int64_t instanceId, NitroError* _nitro_e
     _vani_permission_call_requestPermission((int64_t)(uintptr_t)_nitro_err, dart_port);
 }
 
+extern void _vani_permission_call_openSettings(int64_t err_ptr, int64_t dart_port);
+void vani_permission_open_settings(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port) {
+    vani_permission_clear_error();
+    _vani_permission_call_openSettings((int64_t)(uintptr_t)_nitro_err, dart_port);
+}
+
 extern int64_t _vani_permission_call_get_currentPermissionStatus(void);
 int64_t vani_permission_get_current_permission_status(int64_t instanceId, NitroError* _nitro_err) {
     if (_nitro_err) { _nitro_err->hasError = 0; }
@@ -522,6 +546,27 @@ void vani_permission_request_permission(int64_t instanceId, NitroError* _nitro_e
     }
     try {
         g_impl->requestPermission(_nitro_err, dart_port);
+    } catch (const std::exception& e) {
+        _nitro_desktop_err(_nitro_err, "CppException", e.what());
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    } catch (...) {
+        _nitro_desktop_err(_nitro_err, "CppException", "Unknown C++ exception");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    }
+}
+
+void vani_permission_open_settings(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    if (!g_impl) {
+        _nitro_desktop_err(_nitro_err, "NotInitialized", "No C++ implementation registered.");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+        return;
+    }
+    try {
+        g_impl->openSettings(_nitro_err, dart_port);
     } catch (const std::exception& e) {
         _nitro_desktop_err(_nitro_err, "CppException", e.what());
         Dart_CObject _err = { Dart_CObject_kNull };

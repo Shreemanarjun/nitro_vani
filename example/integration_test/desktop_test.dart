@@ -290,6 +290,199 @@ void main() {
     File(path).deleteSync();
   });
 
+  // ── v0.3 API surface ──
+
+  test('openSettings resolves (Linux no-op)', () async {
+    // Other platforms open a real settings window — only exercise the
+    // documented no-op here.
+    if (!Platform.isLinux) return;
+    await vani.permission.openSettings();
+  });
+
+  test('getInputDevices returns a coherent list', () async {
+    final devices = await vani.audio.getInputDevices();
+    expect(devices.ids.length, devices.names.length);
+    if (devices.ids.isNotEmpty) {
+      expect(devices.defaultIndex, lessThan(devices.ids.length));
+      for (final name in devices.names) {
+        expect(name, isNotEmpty);
+      }
+      // Select the first device, then reset to the system default.
+      await vani.audio.setInputDevice(devices.ids.first);
+      await vani.audio.setInputDevice('');
+    }
+  });
+
+  test('setCaptureProcessing is accepted and capture still works', () async {
+    vani.audio.setCaptureProcessing(true, true, true);
+    try {
+      if (await startCaptureOrSkip(16000)) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await vani.audio.stopCapture();
+      }
+    } finally {
+      vani.audio.setCaptureProcessing(false, false, false);
+    }
+    expect(vani.audio.isCapturing, isFalse);
+  });
+
+  test('audioEvents stream subscribes and cancels safely', () async {
+    final events = <AudioSessionEvent>[];
+    final sub = vani.audio.audioEvents.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await sub.cancel();
+  });
+
+  test('setReplaySpeed doubles position advance', () async {
+    final path = tmpPath('speed.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 4000, amplitude: 0.3));
+    await vani.processor.wavWriterFinalize(handle);
+
+    await vani.audio.setReplaySpeed(2.0);
+    try {
+      await vani.audio.startReplay(path);
+    } catch (_) {
+      await vani.audio.setReplaySpeed(1.0);
+      File(path).deleteSync();
+      return; // no output device and no null fallback
+    }
+    final stopwatch = Stopwatch()..start();
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    final position = vani.audio.replayPositionMs;
+    final elapsed = stopwatch.elapsedMilliseconds;
+
+    vani.audio.setReplayVolume(0.5); // exercised mid-playback
+    await vani.audio.stopReplay();
+    await vani.audio.setReplaySpeed(1.0);
+    vani.audio.setReplayVolume(1.0);
+
+    expect(position, greaterThan((elapsed * 1.2).round()),
+        reason: '2× speed must consume source audio faster than wall time');
+    File(path).deleteSync();
+  });
+
+  test('trimWav extracts the requested range', () async {
+    final path = tmpPath('trim_src.wav');
+    final outPath = tmpPath('trim_out.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 1000, amplitude: 0.4));
+    await vani.processor.wavWriterFinalize(handle);
+
+    final bytes = await vani.processor.trimWav(path, 250, 750, outPath);
+    expect(bytes, 16000); // 500 ms @ 16 kHz mono 16-bit
+    final info = vani.processor.wavInfo(outPath);
+    expect(info.durationMs, 500);
+    expect(info.dataBytes, bytes);
+
+    await expectLater(
+      vani.processor.trimWav(path, 700, 200, outPath),
+      throwsA(anything),
+    );
+    File(path).deleteSync();
+    File(outPath).deleteSync();
+  });
+
+  test('appendWav concatenates matching files', () async {
+    final a = tmpPath('append_a.wav');
+    final b = tmpPath('append_b.wav');
+    for (final entry in {a: 400, b: 600}.entries) {
+      final handle = vani.processor.wavWriterOpen(entry.key, 16000, 1);
+      vani.processor
+          .wavWriterAppend(handle, sinePcm(ms: entry.value, amplitude: 0.3));
+      await vani.processor.wavWriterFinalize(handle);
+    }
+    final pcmA = vani.processor.wavReadPcm(a);
+    final pcmB = vani.processor.wavReadPcm(b);
+
+    final newBytes = await vani.processor.appendWav(a, b);
+    expect(newBytes, pcmA.length + pcmB.length);
+    final joined = vani.processor.wavReadPcm(a);
+    expect(joined.length, newBytes);
+    expect(joined.sublist(0, pcmA.length), equals(pcmA));
+    expect(joined.sublist(pcmA.length), equals(pcmB));
+
+    File(a).deleteSync();
+    File(b).deleteSync();
+  });
+
+  test('trimSilencePcm strips leading and trailing silence', () async {
+    final silence = Uint8List(16000 * 300 ~/ 1000 * 2); // 300 ms
+    final tone = sinePcm(ms: 500, amplitude: 0.5); // 16000 bytes
+    final pcm = Uint8List(silence.length * 2 + tone.length)
+      ..setRange(silence.length, silence.length + tone.length, tone);
+
+    final trimmed = vani.processor.trimSilencePcm(pcm, 16000, 20, -45.0);
+    expect((trimmed.length - tone.length).abs(), lessThanOrEqualTo(1280),
+        reason: 'trimmed audio must be the tone ± one 20 ms window');
+
+    final allSilence = vani.processor
+        .trimSilencePcm(Uint8List(8000), 16000, 20, -45.0);
+    expect(allSilence, isEmpty);
+  });
+
+  test('normalizePcm hits the target peak', () async {
+    final quiet = sinePcm(ms: 300, amplitude: 0.25);
+    final normalized = vani.processor.normalizePcm(quiet, -6.0);
+    final levels = vani.processor.computeLevels(normalized);
+    expect(levels.peak, closeTo(0.5, 0.02)); // -6 dBFS ≈ 0.501
+
+    final silence = vani.processor.normalizePcm(Uint8List(3200), -6.0);
+    expect(vani.processor.computeLevels(silence).peak, 0.0);
+  });
+
+  test('computePeaks reads the file envelope in buckets', () async {
+    final path = tmpPath('peaks.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 1000, amplitude: 0.5));
+    await vani.processor.wavWriterFinalize(handle);
+
+    final peaks = vani.processor.computePeaks(path, 50);
+    expect(peaks.length, 50);
+    for (final peak in peaks) {
+      expect(peak, closeTo(0.5, 0.05));
+    }
+    File(path).deleteSync();
+  });
+
+  test('detectSpeechFile matches the buffer variant', () async {
+    final tone = sinePcm(ms: 500, amplitude: 0.5);
+    final pcm = Uint8List(tone.length * 2)
+      ..setRange(0, tone.length, tone);
+
+    final path = tmpPath('vad_file.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, pcm);
+    await vani.processor.wavWriterFinalize(handle);
+
+    final fromBuffer = vani.processor.detectSpeech(pcm, 16000, 20, -45.0);
+    final fromFile = vani.processor.detectSpeechFile(path, 20, -45.0);
+    expect(fromFile, equals(fromBuffer));
+    File(path).deleteSync();
+  });
+
+  test('computeMelSpectrogram concentrates a sine into one band', () async {
+    final pcm = sinePcm(ms: 500, amplitude: 0.5); // 8000 samples
+    const fftSize = 512, hopSize = 256, bands = 40;
+    final mel =
+        vani.processor.computeMelSpectrogram(pcm, 16000, fftSize, hopSize, bands);
+    final frames = 1 + (8000 - fftSize) ~/ hopSize;
+    expect(mel.length, frames * bands);
+
+    // Average the band energies across frames; 440 Hz lands around band 7.
+    final avg = List<double>.filled(bands, 0);
+    for (var f = 0; f < frames; f++) {
+      for (var b = 0; b < bands; b++) {
+        avg[b] += mel[f * bands + b];
+      }
+    }
+    var peakBand = 0;
+    for (var b = 1; b < bands; b++) {
+      if (avg[b] > avg[peakBand]) peakBand = b;
+    }
+    expect(peakBand, inInclusiveRange(5, 10));
+  });
+
   test('mid-capture stream unsubscribe is safe', () async {
     if (!await startCaptureOrSkip(16000)) return;
     final sub = vani.audio.pcmStream.listen((_) {});

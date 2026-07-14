@@ -66,9 +66,45 @@ abstract class VaniAudio extends HybridObject {
   @nitroNativeAsync
   Future<void> seekReplay(int positionMs);
 
+  /// Playback speed for the active and future replays, clamped to 0.5–2.0.
+  /// Android/Apple keep pitch constant (time-stretch); the desktop miniaudio
+  /// backend is varispeed (pitch shifts with speed).
+  @nitroNativeAsync
+  Future<void> setReplaySpeed(double speed);
+
+  /// Replay volume 0.0–1.0 (applies immediately and to future replays).
+  void setReplayVolume(double volume);
+
+  /// Available capture devices. [AudioDeviceList.defaultIndex] is -1 when
+  /// the default cannot be determined.
+  @nitroNativeAsync
+  Future<AudioDeviceList> getInputDevices();
+
+  /// Selects the capture device (an id from [getInputDevices]) used by
+  /// future [startCapture] calls. Pass an empty string for the system
+  /// default. Does not affect a capture already in progress.
+  @nitroNativeAsync
+  Future<void> setInputDevice(String deviceId);
+
+  /// Best-effort capture processing for future captures: noise suppression,
+  /// echo cancellation, automatic gain control. Android maps each flag to
+  /// its own effect; Apple enables voice processing when any flag is set;
+  /// desktop is a no-op.
+  void setCaptureProcessing(
+    bool noiseSuppression,
+    bool echoCancellation,
+    bool autoGain,
+  );
+
   /// Decoded PCM chunks while replaying a file.
   @NitroStream(backpressure: Backpressure.dropLatest)
   Stream<PcmChunk> get replayStream;
+
+  /// Audio session events: interruptions (phone calls), device
+  /// connect/disconnect, route changes (headphones unplugged). Use these to
+  /// pause capture/replay instead of playing on through them.
+  @NitroStream(backpressure: Backpressure.block)
+  Stream<AudioSessionEvent> get audioEvents;
 
   // ── State ──
 
@@ -77,6 +113,27 @@ abstract class VaniAudio extends HybridObject {
 
   /// Current replay position in milliseconds (0 when not replaying).
   int get replayPositionMs;
+}
+
+@HybridEnum()
+enum AudioSessionEvent {
+  interruptionBegan,
+  interruptionEnded,
+  deviceConnected,
+  deviceDisconnected,
+  routeChanged,
+}
+
+@hybridRecord
+class AudioDeviceList {
+  final List<String> ids;
+  final List<String> names;
+  final int defaultIndex; // index into ids/names, -1 if unknown
+  const AudioDeviceList({
+    required this.ids,
+    required this.names,
+    required this.defaultIndex,
+  });
 }
 
 @HybridStruct(zeroCopy: ['pcmData'])

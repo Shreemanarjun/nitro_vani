@@ -1,6 +1,10 @@
 import AVFoundation
 import Combine
 import Foundation
+#if os(macOS)
+import AudioToolbox
+import CoreAudio
+#endif
 
 /// Native implementation of HybridVaniAudioProtocol (iOS + macOS).
 /// Keep ios/Classes and macos/Classes copies of this file identical.
@@ -64,6 +68,56 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
 
     private let _pcmSubject = PassthroughSubject<PcmChunk, Never>()
     private let _replaySubject = PassthroughSubject<PcmChunk, Never>()
+    private let _audioEventsSubject = PassthroughSubject<AudioSessionEvent, Never>()
+
+    // Player options (apply to the active and future replays).
+    private var replaySpeedValue: Double = 1.0
+    private var replayVolumeValue: Double = 1.0
+    private var timePitchNode: AVAudioUnitTimePitch?
+
+    // Capture options.
+    private var selectedInputUid: String?
+    private var wantVoiceProcessing = false
+
+    public override init() {
+        super.init()
+        let center = NotificationCenter.default
+        #if os(iOS)
+        center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil,
+            queue: nil
+        ) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey]
+                    as? UInt,
+                  let kind = AVAudioSession.InterruptionType(rawValue: raw)
+            else { return }
+            self?._audioEventsSubject.send(
+                kind == .began ? .interruptionBegan : .interruptionEnded)
+        }
+        center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil,
+            queue: nil
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey]
+                as? UInt ?? 0
+            switch AVAudioSession.RouteChangeReason(rawValue: raw) {
+            case .newDeviceAvailable:
+                self?._audioEventsSubject.send(.deviceConnected)
+            case .oldDeviceUnavailable:
+                self?._audioEventsSubject.send(.deviceDisconnected)
+            default:
+                self?._audioEventsSubject.send(.routeChanged)
+            }
+        }
+        #elseif os(macOS)
+        center.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?._audioEventsSubject.send(.routeChanged)
+        }
+        #endif
+    }
 
     public var isCapturing: Bool { _isCapturing }
     public var isReplaying: Bool { _isReplaying }
@@ -82,6 +136,100 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
     public var replayStream: AnyPublisher<PcmChunk, Never> {
         _replaySubject.eraseToAnyPublisher()
     }
+
+    public var audioEvents: AnyPublisher<AudioSessionEvent, Never> {
+        _audioEventsSubject.eraseToAnyPublisher()
+    }
+
+    // MARK: - Player options
+
+    public func setReplaySpeed(speed: Double) async throws {
+        setReplaySpeedBlocking(speed)
+    }
+
+    private func setReplaySpeedBlocking(_ speed: Double) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        replaySpeedValue = min(max(speed, 0.5), 2.0)
+        timePitchNode?.rate = Float(replaySpeedValue)
+    }
+
+    public func setReplayVolume(volume: Double) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        replayVolumeValue = min(max(volume, 0.0), 1.0)
+        playerNode?.volume = Float(replayVolumeValue)
+    }
+
+    // MARK: - Devices & capture options
+
+    public func getInputDevices() async throws -> AudioDeviceList {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.availableInputs ?? []
+        let currentUid = session.currentRoute.inputs.first?.uid
+        let defaultIndex =
+            inputs.firstIndex { $0.uid == currentUid } ?? (inputs.isEmpty ? -1 : 0)
+        return AudioDeviceList(
+            ids: inputs.map { $0.uid },
+            names: inputs.map { $0.portName },
+            defaultIndex: Int64(defaultIndex)
+        )
+        #else
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInMicrophone, .externalUnknown],
+            mediaType: .audio,
+            position: .unspecified
+        )
+        let devices = discovery.devices
+        let defaultUid = AVCaptureDevice.default(for: .audio)?.uniqueID
+        let defaultIndex =
+            devices.firstIndex { $0.uniqueID == defaultUid }
+                ?? (devices.isEmpty ? -1 : 0)
+        return AudioDeviceList(
+            ids: devices.map { $0.uniqueID },
+            names: devices.map { $0.localizedName },
+            defaultIndex: Int64(defaultIndex)
+        )
+        #endif
+    }
+
+    public func setInputDevice(deviceId: String) async throws {
+        setInputDeviceBlocking(deviceId)
+    }
+
+    private func setInputDeviceBlocking(_ deviceId: String) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        selectedInputUid = deviceId.isEmpty ? nil : deviceId
+    }
+
+    public func setCaptureProcessing(
+        noiseSuppression: Bool, echoCancellation: Bool, autoGain: Bool
+    ) {
+        // Apple exposes one combined voice-processing mode.
+        wantVoiceProcessing = noiseSuppression || echoCancellation || autoGain
+    }
+
+    #if os(macOS)
+    private func audioDeviceID(forUID uid: String) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(0)
+        var uidCF = uid as CFString
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafeMutablePointer(to: &uidCF) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                UInt32(MemoryLayout<CFString>.size), uidPtr, &size, &deviceID
+            )
+        }
+        return status == noErr && deviceID != 0 ? deviceID : nil
+    }
+    #endif
 
     // MARK: - Capture
 
@@ -113,6 +261,33 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
+
+        // Selected input device (set before reading the hardware format).
+        #if os(iOS)
+        if let uid = selectedInputUid {
+            let session = AVAudioSession.sharedInstance()
+            if let port = session.availableInputs?.first(where: { $0.uid == uid }) {
+                try? session.setPreferredInput(port)
+            }
+        }
+        #elseif os(macOS)
+        if let uid = selectedInputUid,
+           let deviceID = audioDeviceID(forUID: uid),
+           let unit = inputNode.audioUnit {
+            var device = deviceID
+            AudioUnitSetProperty(
+                unit, kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global, 0, &device,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+        }
+        #endif
+
+        // Combined NS/AEC/AGC — Apple's voice-processing mode (best effort).
+        if wantVoiceProcessing {
+            try? inputNode.setVoiceProcessingEnabled(true)
+        }
+
         let hwFormat = inputNode.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
             throw NSError(
@@ -214,8 +389,13 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
 
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
+        let timePitch = AVAudioUnitTimePitch()
+        timePitch.rate = Float(replaySpeedValue)
+        player.volume = Float(replayVolumeValue)
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.attach(timePitch)
+        engine.connect(player, to: timePitch, format: format)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
 
         let fileSampleRate = Int64(format.sampleRate)
         let outFormat = AVAudioFormat(
@@ -236,6 +416,7 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
 
         replayEngine = engine
         playerNode = player
+        timePitchNode = timePitch
         _isReplayPaused = false
         _isReplaying = true
         positionLock.lock()
@@ -429,6 +610,7 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         playerNode?.stop()
         replayEngine?.stop()
         playerNode = nil
+        timePitchNode = nil
         replayEngine = nil
     }
 

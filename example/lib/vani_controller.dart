@@ -47,6 +47,9 @@ class VaniController {
   /// True while the latest chunk is above the speech threshold.
   final isSpeechActive = signal(false);
 
+  /// Seconds of the current session classified as speech (energy VAD).
+  final speechSeconds = signal(0.0);
+
   /// Energy threshold for live VAD tinting, in dBFS.
   static const double vadThresholdDb = -45.0;
 
@@ -70,6 +73,20 @@ class VaniController {
   final replayPositionMs = signal(0);
   final replayDurationMs = signal(0);
 
+  /// File facts for the player header.
+  final replaySampleRate = signal(0);
+  final replayFileBytes = signal(0);
+
+  /// Fraction (0.0–1.0) of the file classified as speech by the C++ VAD.
+  final replaySpeechFraction = signal(0.0);
+
+  /// Playback speed multiplier (0.5–2.0).
+  final replaySpeed = signal(1.0);
+
+  /// Available capture devices + current selection ('' = system default).
+  final inputDevices = signal<plugin.AudioDeviceList?>(null);
+  final selectedInputDevice = signal('');
+
   // --- Shared ---
   final selectedSampleRate = signal(16000);
   final isLoading = signal(false);
@@ -80,6 +97,7 @@ class VaniController {
   StreamSubscription<plugin.MicPermissionStatus>? _permSub;
   StreamSubscription<plugin.PcmChunk>? _pcmSub;
   StreamSubscription<plugin.PcmChunk>? _replaySub;
+  StreamSubscription<plugin.AudioSessionEvent>? _eventsSub;
   Timer? _replayPollTimer;
   Directory? _recordingsDir;
 
@@ -103,6 +121,9 @@ class VaniController {
         replayDurationMs.value = 0;
         replayEnvelope.value = const [];
         replaySpeechFlags.value = const [];
+        replaySpeechFraction.value = 0.0;
+        replaySampleRate.value = 0;
+        replayFileBytes.value = 0;
         return;
       }
       final positionMs = _vani.audio.replayPositionMs;
@@ -112,8 +133,60 @@ class VaniController {
         replayProgress.value = (positionMs / durationMs).clamp(0.0, 1.0);
       }
     });
+    // Auto-pause on interruptions/unplugs — what users expect from a
+    // real recorder instead of capturing through a phone call.
+    _eventsSub = _vani.audio.audioEvents.listen((event) {
+      final disruptive = event == plugin.AudioSessionEvent.interruptionBegan ||
+          event == plugin.AudioSessionEvent.deviceDisconnected;
+      if (disruptive && isCapturing.value && !isCapturepaused.value) {
+        pauseCapture();
+        error.value = 'Recording paused — audio session was interrupted';
+      }
+      if (disruptive && isReplaying.value && !isReplayPaused.value) {
+        pauseReplay();
+      }
+    });
+    await loadInputDevices();
     _recordingsDir = await _getRecordingsDir();
     await refreshRecordings();
+  }
+
+  Future<void> loadInputDevices() async {
+    try {
+      inputDevices.value = await _vani.audio.getInputDevices();
+    } catch (_) {
+      inputDevices.value = null;
+    }
+  }
+
+  Future<void> selectInputDevice(String deviceId) async {
+    try {
+      await _vani.audio.setInputDevice(deviceId);
+      selectedInputDevice.value = deviceId;
+    } catch (e) {
+      error.value = e.toString();
+    }
+  }
+
+  Future<void> openSettings() async {
+    try {
+      await _vani.permission.openSettings();
+    } catch (e) {
+      error.value = e.toString();
+    }
+  }
+
+  static const _speedSteps = [1.0, 1.25, 1.5, 2.0, 0.5, 0.75];
+
+  Future<void> cycleReplaySpeed() async {
+    final index = _speedSteps.indexOf(replaySpeed.value);
+    final next = _speedSteps[(index + 1) % _speedSteps.length];
+    try {
+      await _vani.audio.setReplaySpeed(next);
+      replaySpeed.value = next;
+    } catch (e) {
+      error.value = e.toString();
+    }
   }
 
   Future<Directory> _getRecordingsDir() async {
@@ -177,6 +250,7 @@ class VaniController {
 
       pcmChunksReceived.value = 0;
       recordingSeconds.value = 0.0;
+      speechSeconds.value = 0.0;
       levelHistory.value = const [];
       speechHistory.value = const [];
       spectrumBins.value = const [];
@@ -252,6 +326,10 @@ class VaniController {
           levels.rms <= 0.0001 ? -80.0 : 20 * math.log(levels.rms) / math.ln10;
       final speech = rmsDb > vadThresholdDb;
       isSpeechActive.value = speech;
+      if (speech && chunk.sampleRate > 0) {
+        speechSeconds.value +=
+            chunk.pcmData.length / (2 * chunk.sampleRate);
+      }
 
       const maxBars = 200;
       final history = [...levelHistory.value, levels.rms];
@@ -315,6 +393,8 @@ class VaniController {
       replayProgress.value = 0.0;
       replayPositionMs.value = 0;
       replayDurationMs.value = info.durationMs;
+      replaySampleRate.value = info.sampleRate;
+      replayFileBytes.value = File(filePath).lengthSync();
       _buildWaveformData(filePath, info.sampleRate);
 
       _replaySub = _vani.audio.replayStream.listen((chunk) {
@@ -353,6 +433,9 @@ class VaniController {
     replayDurationMs.value = 0;
     replayEnvelope.value = const [];
     replaySpeechFlags.value = const [];
+    replaySpeechFraction.value = 0.0;
+    replaySampleRate.value = 0;
+    replayFileBytes.value = 0;
   }
 
   /// Seeks the active replay to [fraction] (0.0–1.0) of the file.
@@ -393,8 +476,11 @@ class VaniController {
           .detectSpeech(pcm, sampleRate, 20, vadThresholdDb);
       if (flags.isEmpty) {
         replaySpeechFlags.value = const [];
+        replaySpeechFraction.value = 0.0;
         return;
       }
+      replaySpeechFraction.value =
+          flags.where((f) => f != 0).length / flags.length;
       final bucketFlags = List<bool>.generate(buckets, (b) {
         final start = b * flags.length ~/ buckets;
         final end = math.max((b + 1) * flags.length ~/ buckets, start + 1);
@@ -436,6 +522,7 @@ class VaniController {
     _permSub?.cancel();
     _pcmSub?.cancel();
     _replaySub?.cancel();
+    _eventsSub?.cancel();
     permissionStatus.dispose();
     isCapturing.dispose();
     isCapturepaused.dispose();
@@ -457,10 +544,17 @@ class VaniController {
     replayChunksReceived.dispose();
     replayEnvelope.dispose();
     replaySpeechFlags.dispose();
+    replaySpeechFraction.dispose();
+    replaySampleRate.dispose();
+    replayFileBytes.dispose();
+    speechSeconds.dispose();
     replayProgress.dispose();
     replayPositionMs.dispose();
     replayDurationMs.dispose();
     recordings.dispose();
+    replaySpeed.dispose();
+    inputDevices.dispose();
+    selectedInputDevice.dispose();
     selectedSampleRate.dispose();
     isLoading.dispose();
     error.dispose();

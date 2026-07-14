@@ -13,6 +13,7 @@ class MockVaniPermission : public HybridVaniPermission {
     public:
     MOCK_METHOD(MicPermissionStatus, checkPermission, (), (override));
     MOCK_METHOD(MicPermissionStatus, requestPermission, (), (override));
+    MOCK_METHOD(void, openSettings, (), (override));
     MOCK_METHOD(MicPermissionStatus, get_currentPermissionStatus, (), (const, override));
 };
 

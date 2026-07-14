@@ -51,6 +51,8 @@ public protocol HybridVaniPermissionProtocol: AnyObject {
     func checkPermission() async throws -> MicPermissionStatus
     // source: vani_permission.native.dart:29
     func requestPermission() async throws -> MicPermissionStatus
+    // source: vani_permission.native.dart:44
+    func openSettings() async throws -> Void
     var currentPermissionStatus: MicPermissionStatus { get }
     var permissionStream: AnyPublisher<MicPermissionStatus, Never> { get }
 }
@@ -118,6 +120,36 @@ public func _vani_permission_call_requestPermission(_ errPtr: Int64, _ dartPort:
         _obj.type = Dart_CObject_kInt64
         _obj.value.as_int64 = Int64(_result)
         Dart_PostCObject_DL(dartPort, &_obj)
+        } catch {
+            if let _errPtr = _errPtr {
+                let _nsErr = error as NSError
+                _errPtr.pointee.hasError = 1
+                _errPtr.pointee.name = UnsafePointer(strdup(_nsErr.domain))
+                _errPtr.pointee.message = UnsafePointer(strdup(_nsErr.localizedDescription))
+            }
+            var _null = Dart_CObject()
+            _null.type = Dart_CObject_kNull
+            Dart_PostCObject_DL(dartPort, &_null)
+        }
+    }
+}
+
+// source: vani_permission.native.dart:44
+@_cdecl("_vani_permission_call_openSettings")
+public func _vani_permission_call_openSettings(_ errPtr: Int64, _ dartPort: Int64) {
+    let _errPtr = UnsafeMutablePointer<NitroError>(bitPattern: UInt(bitPattern: Int(errPtr)))
+    guard let impl = VaniPermissionRegistry.impl else {
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
+        return
+    }
+    Task.detached {
+        do {
+        try await impl.openSettings()
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
         } catch {
             if let _errPtr = _errPtr {
                 let _nsErr = error as NSError

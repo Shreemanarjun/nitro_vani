@@ -439,6 +439,20 @@ interface HybridVaniProcessorSpec {
     fun computeSpectrum(pcm: java.nio.ByteBuffer, fftSize: Long): java.nio.ByteBuffer
     // source: vani_processor.native.dart:66
     fun detectSpeech(pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:78
+    suspend fun trimWav(inPath: String, startMs: Long, endMs: Long, outPath: String): Long
+    // source: vani_processor.native.dart:83
+    suspend fun appendWav(dstPath: String, srcPath: String): Long
+    // source: vani_processor.native.dart:90
+    fun trimSilencePcm(pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:101
+    fun normalizePcm(pcm: java.nio.ByteBuffer, targetPeakDb: Double): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:108
+    fun computePeaks(path: String, buckets: Long): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:112
+    fun detectSpeechFile(path: String, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:118
+    fun computeMelSpectrogram(pcm: java.nio.ByteBuffer, sampleRate: Long, fftSize: Long, hopSize: Long, melBands: Long): java.nio.ByteBuffer
 }
 
 @Keep
@@ -573,5 +587,64 @@ object VaniProcessorJniBridge {
     @JvmStatic fun detectSpeech_call(instanceId: Long, pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
         return impl.detectSpeech(pcm, sampleRate, windowMs, thresholdDb)
+    }
+    // source: vani_processor.native.dart:78
+    @JvmStatic fun trimWav_call(instanceId: Long, inPath: String, startMs: Long, endMs: Long, outPath: String, errPtr: Long, dartPort: Long) {
+        val impl = _implementations[instanceId] ?: run {
+            reportNativeAsyncError(errPtr, "IllegalStateException", "No implementation registered for instance")
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            try {
+            val result = runBlocking { impl.trimWav(inPath, startMs, endMs, outPath) }
+            postInt64ToPort(dartPort, result.toLong())
+            } catch (e: Throwable) {
+                reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
+                postNullToPort(dartPort)
+            }
+        }
+    }
+    // source: vani_processor.native.dart:83
+    @JvmStatic fun appendWav_call(instanceId: Long, dstPath: String, srcPath: String, errPtr: Long, dartPort: Long) {
+        val impl = _implementations[instanceId] ?: run {
+            reportNativeAsyncError(errPtr, "IllegalStateException", "No implementation registered for instance")
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            try {
+            val result = runBlocking { impl.appendWav(dstPath, srcPath) }
+            postInt64ToPort(dartPort, result.toLong())
+            } catch (e: Throwable) {
+                reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
+                postNullToPort(dartPort)
+            }
+        }
+    }
+    // source: vani_processor.native.dart:90
+    @JvmStatic fun trimSilencePcm_call(instanceId: Long, pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.trimSilencePcm(pcm, sampleRate, windowMs, thresholdDb)
+    }
+    // source: vani_processor.native.dart:101
+    @JvmStatic fun normalizePcm_call(instanceId: Long, pcm: java.nio.ByteBuffer, targetPeakDb: Double): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.normalizePcm(pcm, targetPeakDb)
+    }
+    // source: vani_processor.native.dart:108
+    @JvmStatic fun computePeaks_call(instanceId: Long, path: String, buckets: Long): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.computePeaks(path, buckets)
+    }
+    // source: vani_processor.native.dart:112
+    @JvmStatic fun detectSpeechFile_call(instanceId: Long, path: String, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.detectSpeechFile(path, windowMs, thresholdDb)
+    }
+    // source: vani_processor.native.dart:118
+    @JvmStatic fun computeMelSpectrogram_call(instanceId: Long, pcm: java.nio.ByteBuffer, sampleRate: Long, fftSize: Long, hopSize: Long, melBands: Long): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.computeMelSpectrogram(pcm, sampleRate, fftSize, hopSize, melBands)
     }
 }

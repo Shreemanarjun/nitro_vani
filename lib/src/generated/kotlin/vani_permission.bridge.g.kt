@@ -338,6 +338,8 @@ interface HybridVaniPermissionSpec {
     suspend fun checkPermission(): MicPermissionStatus
     // source: vani_permission.native.dart:29
     suspend fun requestPermission(): MicPermissionStatus
+    // source: vani_permission.native.dart:44
+    suspend fun openSettings(): Unit
     val currentPermissionStatus: MicPermissionStatus
     val permissionStream: Flow<MicPermissionStatus>
 }
@@ -439,6 +441,23 @@ object VaniPermissionJniBridge {
             try {
             val result = runBlocking { impl.requestPermission() }
             postInt64ToPort(dartPort, result.nativeValue)
+            } catch (e: Throwable) {
+                reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
+                postNullToPort(dartPort)
+            }
+        }
+    }
+    // source: vani_permission.native.dart:44
+    @JvmStatic fun openSettings_call(instanceId: Long, errPtr: Long, dartPort: Long) {
+        val impl = _implementations[instanceId] ?: run {
+            reportNativeAsyncError(errPtr, "IllegalStateException", "No implementation registered for instance")
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            try {
+            runBlocking { impl.openSettings() }
+            postNullToPort(dartPort)
             } catch (e: Throwable) {
                 reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
                 postNullToPort(dartPort)

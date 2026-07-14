@@ -27,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -120,7 +121,14 @@ public:
             config.capture.channels = 1;
             config.sampleRate = (ma_uint32)sampleRate;
             config.dataCallback = &VaniAudioDesktopImpl::captureCallback;
+            config.notificationCallback = &VaniAudioDesktopImpl::deviceNotification;
             config.pUserData = this;
+            {
+                std::lock_guard<std::mutex> ctxLock(_contextMutex);
+                if (_hasSelectedCapture) {
+                    config.capture.pDeviceID = &_selectedCaptureId;
+                }
+            }
 
             ma_result result = ma_device_init(&_context, &config, &_captureDevice);
             if (result != MA_SUCCESS) {
@@ -206,6 +214,7 @@ public:
             config.playback.channels = 1;
             config.sampleRate = _decoder.outputSampleRate;
             config.dataCallback = &VaniAudioDesktopImpl::replayCallback;
+            config.notificationCallback = &VaniAudioDesktopImpl::deviceNotification;
             config.pUserData = this;
 
             result = ma_device_init(&_context, &config, &_replayDevice);
@@ -269,6 +278,93 @@ public:
     void pauseReplay() override { _isReplayPaused.store(true); }
     void resumeReplay() override { _isReplayPaused.store(false); }
 
+    void setReplaySpeed(double speed, NitroError* /*_nitro_err*/,
+                        int64_t dartPort) override {
+        double clamped = speed;
+        if (clamped < 0.5) clamped = 0.5;
+        if (clamped > 2.0) clamped = 2.0;
+        _replaySpeedMilli.store((int)(clamped * 1000.0));
+        postNull(dartPort);
+    }
+
+    void setReplayVolume(double volume) override {
+        double clamped = volume;
+        if (clamped < 0.0) clamped = 0.0;
+        if (clamped > 1.0) clamped = 1.0;
+        _replayVolumeMilli.store((int)(clamped * 1000.0));
+    }
+
+    void getInputDevices(NitroError* _nitro_err, int64_t dartPort) override {
+        std::thread([this, _nitro_err, dartPort] {
+            std::lock_guard<std::mutex> lock(_captureMutex);
+            if (!ensureContextLocked()) {
+                fillError(_nitro_err, "DeviceError",
+                          "Failed to initialize any audio backend");
+                postNull(dartPort);
+                return;
+            }
+            ma_device_info* captureInfos = nullptr;
+            ma_uint32 captureCount = 0;
+            {
+                std::lock_guard<std::mutex> ctxLock(_contextMutex);
+                if (ma_context_get_devices(&_context, nullptr, nullptr,
+                                           &captureInfos,
+                                           &captureCount) != MA_SUCCESS) {
+                    fillError(_nitro_err, "DeviceError",
+                              "Failed to enumerate capture devices");
+                    postNull(dartPort);
+                    return;
+                }
+                _knownCaptureIds.clear();
+                ::AudioDeviceList list;
+                list.defaultIndex = -1;
+                for (ma_uint32 i = 0; i < captureCount; i++) {
+                    _knownCaptureIds.push_back(captureInfos[i].id);
+                    list.ids.push_back(std::to_string(i));
+                    list.names.push_back(captureInfos[i].name);
+                    if (captureInfos[i].isDefault && list.defaultIndex < 0) {
+                        list.defaultIndex = (int64_t)i;
+                    }
+                }
+                const NitroCppBuffer buffer = list.toNativeBuffer();
+                Dart_CObject obj;
+                obj.type = Dart_CObject_kInt64;
+                obj.value.as_int64 = (int64_t)(intptr_t)buffer.data;
+                Dart_PostCObject_DL(dartPort, &obj);
+            }
+        }).detach();
+    }
+
+    void setInputDevice(const std::string& deviceId, NitroError* _nitro_err,
+                        int64_t dartPort) override {
+        std::lock_guard<std::mutex> lock(_captureMutex);
+        if (deviceId.empty()) {
+            _hasSelectedCapture = false;
+            postNull(dartPort);
+            return;
+        }
+        std::lock_guard<std::mutex> ctxLock(_contextMutex);
+        char* endPtr = nullptr;
+        const long index = std::strtol(deviceId.c_str(), &endPtr, 10);
+        if (endPtr == deviceId.c_str() || index < 0 ||
+            (size_t)index >= _knownCaptureIds.size()) {
+            fillError(_nitro_err, "ArgumentError",
+                      "Unknown device id '" + deviceId +
+                          "' — call getInputDevices() first");
+            postNull(dartPort);
+            return;
+        }
+        _selectedCaptureId = _knownCaptureIds[(size_t)index];
+        _hasSelectedCapture = true;
+        postNull(dartPort);
+    }
+
+    void setCaptureProcessing(bool /*noiseSuppression*/,
+                              bool /*echoCancellation*/,
+                              bool /*autoGain*/) override {
+        // No portable capture-effects API in miniaudio — documented no-op.
+    }
+
     void seekReplay(int64_t positionMs, NitroError* /*_nitro_err*/,
                     int64_t dartPort) override {
         if (_isReplaying.load() && _replaySampleRate > 0) {
@@ -320,21 +416,81 @@ private:
             return;
         }
 
-        ma_uint64 framesRead = 0;
-        ma_result result = ma_decoder_read_pcm_frames(&self->_decoder, output,
-                                                      frameCount, &framesRead);
-        self->_replayFramesPlayed.fetch_add((int64_t)framesRead);
-        if (framesRead < frameCount) {
-            std::memset((uint8_t*)output + framesRead * 2, 0,
-                        (size_t)(frameCount - framesRead) * 2);
+        const double speed = self->_replaySpeedMilli.load() / 1000.0;
+        int16_t* outSamples = (int16_t*)output;
+        ma_uint64 srcFramesRead = 0;
+        ma_result result;
+        if (speed > 0.999 && speed < 1.001) {
+            result = ma_decoder_read_pcm_frames(&self->_decoder, output,
+                                                frameCount, &srcFramesRead);
+            if (srcFramesRead < frameCount) {
+                std::memset((uint8_t*)output + srcFramesRead * 2, 0,
+                            (size_t)(frameCount - srcFramesRead) * 2);
+            }
+        } else {
+            // Varispeed: read speed×frames and linearly resample into the
+            // device buffer (pitch shifts with speed — documented).
+            const ma_uint64 want =
+                (ma_uint64)((double)frameCount * speed) + 2;
+            std::vector<int16_t>& src = self->_speedScratch;
+            if (src.size() < want) src.resize((size_t)want);
+            result = ma_decoder_read_pcm_frames(&self->_decoder, src.data(),
+                                                want, &srcFramesRead);
+            const double step = srcFramesRead > 0
+                ? (double)srcFramesRead / (double)frameCount
+                : 0.0;
+            for (ma_uint32 i = 0; i < frameCount; i++) {
+                if (srcFramesRead == 0) {
+                    outSamples[i] = 0;
+                    continue;
+                }
+                const double pos = (double)i * step;
+                size_t i0 = (size_t)pos;
+                if (i0 >= (size_t)srcFramesRead) i0 = (size_t)srcFramesRead - 1;
+                const size_t i1 = i0 + 1 < (size_t)srcFramesRead ? i0 + 1 : i0;
+                const double frac = pos - (double)i0;
+                outSamples[i] = (int16_t)((double)src[i0] +
+                                          ((double)src[i1] - (double)src[i0]) *
+                                              frac);
+            }
         }
-        if (framesRead > 0) {
+        self->_replayFramesPlayed.fetch_add((int64_t)srcFramesRead);
+
+        // Volume applies after resampling, to the device buffer.
+        const double volume = self->_replayVolumeMilli.load() / 1000.0;
+        if (volume < 0.999) {
+            for (ma_uint32 i = 0; i < frameCount; i++) {
+                outSamples[i] = (int16_t)((double)outSamples[i] * volume);
+            }
+        }
+
+        if (srcFramesRead > 0) {
             self->emitChunk(self->_replayPool, (const uint8_t*)output,
-                            (size_t)framesRead * 2, self->_replaySampleRate,
+                            (size_t)frameCount * 2, self->_replaySampleRate,
                             /*isReplay=*/true);
         }
-        if (result == MA_AT_END || framesRead == 0) {
+        if (result == MA_AT_END || srcFramesRead == 0) {
             self->_replayFinished.store(true);
+        }
+    }
+
+    static void deviceNotification(const ma_device_notification* notification) {
+        if (!notification || !notification->pDevice) return;
+        auto* self =
+            (VaniAudioDesktopImpl*)notification->pDevice->pUserData;
+        if (!self) return;
+        switch (notification->type) {
+            case ma_device_notification_type_rerouted:
+                self->emit_audioEvents(AUDIOSESSIONEVENT_ROUTE_CHANGED);
+                break;
+            case ma_device_notification_type_interruption_began:
+                self->emit_audioEvents(AUDIOSESSIONEVENT_INTERRUPTION_BEGAN);
+                break;
+            case ma_device_notification_type_interruption_ended:
+                self->emit_audioEvents(AUDIOSESSIONEVENT_INTERRUPTION_ENDED);
+                break;
+            default:
+                break;
         }
     }
 
@@ -394,8 +550,16 @@ private:
     std::atomic<uint64_t> _replaySession{0};
     std::atomic<int64_t> _replayPendingSeekFrame{-1};
     std::atomic<int64_t> _replayFramesPlayed{0};
+    std::atomic<int> _replaySpeedMilli{1000};
+    std::atomic<int> _replayVolumeMilli{1000};
+    std::vector<int16_t> _speedScratch; // audio-callback only
     int64_t _replaySampleRate = 0;
     ChunkPool _replayPool;
+
+    // Device selection (guarded by _contextMutex).
+    std::vector<ma_device_id> _knownCaptureIds;
+    ma_device_id _selectedCaptureId{};
+    bool _hasSelectedCapture = false;
 
     // Shared context
     std::mutex _contextMutex;
