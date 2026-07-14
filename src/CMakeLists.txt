@@ -4,7 +4,7 @@ project(nitro_vani_library VERSION 0.0.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(NITRO_NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/native")
-# NITRO_LINK_SPEC_CHECKSUM a82903cf9d44d40a
+# NITRO_LINK_SPEC_CHECKSUM 93dbeb3fc41f835a
 set(GENERATED_CPP "${CMAKE_CURRENT_SOURCE_DIR}/../lib/src/generated/cpp")
 
 add_library(vani_permission SHARED
@@ -87,4 +87,29 @@ elseif(WIN32)
 elseif(UNIX AND NOT APPLE)
   # miniaudio dlopen()s ALSA/PulseAudio at runtime — only dl/pthread/m needed.
   target_link_libraries(vani_audio PRIVATE dl pthread m)
+endif()
+
+add_library(vani_speech SHARED
+  "${CMAKE_CURRENT_SOURCE_DIR}/../lib/src/generated/cpp/vani_speech.bridge.g.cpp"
+  "dart_api_dl.c"
+)
+if(DEFINED NITRO_IMPL_SRC_vani_speech)
+  target_sources(vani_speech PRIVATE "${NITRO_IMPL_SRC_vani_speech}")
+else()
+  target_sources(vani_speech PRIVATE "HybridVaniSpeech.cpp")
+endif()
+target_include_directories(vani_speech PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../lib/src/generated/cpp"
+  "${NITRO_NATIVE}"
+)
+set_target_properties(vani_speech PROPERTIES OUTPUT_NAME "vani_speech")
+target_compile_definitions(vani_speech PUBLIC DART_SHARED_LIB)
+if(ANDROID)
+  target_link_libraries(vani_speech PRIVATE android log)
+  target_link_options(vani_speech PRIVATE "-Wl,-z,max-page-size=16384")
+elseif(WIN32)
+  target_link_libraries(vani_speech PRIVATE dbghelp)
+elseif(UNIX AND NOT APPLE)
+  target_link_libraries(vani_speech PRIVATE dl pthread)
 endif()

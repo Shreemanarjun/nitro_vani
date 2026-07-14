@@ -102,6 +102,7 @@ public protocol HybridVaniProcessorProtocol: AnyObject {
     func wavWriterAppend(handle: Int64, pcm: Data) -> Void
     func wavWriterFinalize(handle: Int64) async throws -> Int64
     func wavWriterAbort(handle: Int64) -> Void
+    func wavWriterCheckpoint(handle: Int64) -> Int64
     func wavInfo(path: String) -> WavInfo
     func wavReadPcm(path: String) -> Data
     func computeLevels(pcm: Data) -> LevelInfo

@@ -324,6 +324,37 @@ public:
         std::remove(writer->path.c_str());
     }
 
+    int64_t wavWriterCheckpoint(int64_t handle) override {
+        std::lock_guard<std::mutex> lock(g_writersMutex);
+        auto it = g_writers.find(handle);
+        if (it == g_writers.end()) {
+            throw std::runtime_error("Invalid or already-closed WAV writer handle: " +
+                                     std::to_string(handle));
+        }
+        WavWriter& writer = *it->second;
+        const uint64_t dataBytes = writer.dataBytes;
+        const uint32_t clamped =
+            dataBytes > UINT32_MAX ? UINT32_MAX : (uint32_t)dataBytes;
+        uint8_t header[kWavHeaderSize];
+        buildWavHeader(header, writer.sampleRate, writer.channels, 16, clamped);
+        // Patch the header in place, then return to the append position so the
+        // file stays valid+playable after a crash without disturbing writes.
+        const long resume = std::ftell(writer.fp);
+        if (std::fflush(writer.fp) != 0 ||
+            std::fseek(writer.fp, 0, SEEK_SET) != 0 ||
+            std::fwrite(header, 1, kWavHeaderSize, writer.fp) != kWavHeaderSize ||
+            std::fflush(writer.fp) != 0 ||
+            std::fseek(writer.fp, resume, SEEK_SET) != 0) {
+            throw std::runtime_error("wavWriterCheckpoint: header patch failed");
+        }
+#if defined(_WIN32)
+        _commit(_fileno(writer.fp));
+#else
+        fsync(fileno(writer.fp));
+#endif
+        return (int64_t)dataBytes;
+    }
+
     NitroCppBuffer wavInfo(const std::string& path) override {
         auto file = openFile(path, "rb");
         const ParsedWav wav = parseWavHeader(file.get(), path);

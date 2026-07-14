@@ -299,30 +299,32 @@ public:
     // source: vani_processor.native.dart:36
     virtual void wavWriterAbort(int64_t handle) = 0;
     // source: vani_processor.native.dart:41
+    virtual int64_t wavWriterCheckpoint(int64_t handle) = 0;
+    // source: vani_processor.native.dart:46
     virtual NitroCppBuffer wavInfo(const std::string& path) = 0;
-    // source: vani_processor.native.dart:45
-    virtual NitroCppBuffer wavReadPcm(const std::string& path) = 0;
     // source: vani_processor.native.dart:50
+    virtual NitroCppBuffer wavReadPcm(const std::string& path) = 0;
+    // source: vani_processor.native.dart:55
     virtual NitroCppBuffer computeLevels(const uint8_t* pcm, size_t pcm_length) = 0;
-    // source: vani_processor.native.dart:54
+    // source: vani_processor.native.dart:59
     virtual NitroCppBuffer resamplePcm16(const uint8_t* pcm, size_t pcm_length, int64_t fromRate, int64_t toRate) = 0;
-    // source: vani_processor.native.dart:60
+    // source: vani_processor.native.dart:65
     virtual NitroCppBuffer computeSpectrum(const uint8_t* pcm, size_t pcm_length, int64_t fftSize) = 0;
-    // source: vani_processor.native.dart:66
+    // source: vani_processor.native.dart:71
     virtual NitroCppBuffer detectSpeech(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb) = 0;
-    // source: vani_processor.native.dart:78
-    virtual void trimWav(const std::string& inPath, int64_t startMs, int64_t endMs, const std::string& outPath, NitroError* _nitro_err, int64_t dartPort) = 0;
     // source: vani_processor.native.dart:83
+    virtual void trimWav(const std::string& inPath, int64_t startMs, int64_t endMs, const std::string& outPath, NitroError* _nitro_err, int64_t dartPort) = 0;
+    // source: vani_processor.native.dart:88
     virtual void appendWav(const std::string& dstPath, const std::string& srcPath, NitroError* _nitro_err, int64_t dartPort) = 0;
-    // source: vani_processor.native.dart:90
+    // source: vani_processor.native.dart:95
     virtual NitroCppBuffer trimSilencePcm(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb) = 0;
-    // source: vani_processor.native.dart:101
+    // source: vani_processor.native.dart:106
     virtual NitroCppBuffer normalizePcm(const uint8_t* pcm, size_t pcm_length, double targetPeakDb) = 0;
-    // source: vani_processor.native.dart:108
+    // source: vani_processor.native.dart:113
     virtual NitroCppBuffer computePeaks(const std::string& path, int64_t buckets) = 0;
-    // source: vani_processor.native.dart:112
+    // source: vani_processor.native.dart:117
     virtual NitroCppBuffer detectSpeechFile(const std::string& path, int64_t windowMs, double thresholdDb) = 0;
-    // source: vani_processor.native.dart:118
+    // source: vani_processor.native.dart:123
     virtual NitroCppBuffer computeMelSpectrogram(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t fftSize, int64_t hopSize, int64_t melBands) = 0;
 
 protected:

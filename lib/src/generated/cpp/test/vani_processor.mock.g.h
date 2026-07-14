@@ -15,6 +15,7 @@ class MockVaniProcessor : public HybridVaniProcessor {
     MOCK_METHOD(void, wavWriterAppend, (int64_t handle, const uint8_t* pcm, size_t pcm_length), (override));
     MOCK_METHOD(int64_t, wavWriterFinalize, (int64_t handle), (override));
     MOCK_METHOD(void, wavWriterAbort, (int64_t handle), (override));
+    MOCK_METHOD(int64_t, wavWriterCheckpoint, (int64_t handle), (override));
     MOCK_METHOD(NitroCppBuffer, wavInfo, (const std::string& path), (override));
     MOCK_METHOD(NitroCppBuffer, wavReadPcm, (const std::string& path), (override));
     MOCK_METHOD(NitroCppBuffer, computeLevels, (const uint8_t* pcm, size_t pcm_length), (override));

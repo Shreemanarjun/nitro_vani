@@ -34,6 +34,15 @@ let package = Package(
       ]
     ),
     .target(
+      name: "VaniSpeechCpp",
+      path: "Sources/VaniSpeechCpp",
+      publicHeadersPath: "include",
+      cxxSettings: [
+        .headerSearchPath("include"),
+        .unsafeFlags(["-std=c++17"])
+      ]
+    ),
+    .target(
       name: "VaniProcessorCpp",
       path: "Sources/VaniProcessorCpp",
       publicHeadersPath: "include",
@@ -48,6 +57,7 @@ let package = Package(
         "VaniPermissionCpp",
         "VaniAudioCpp",
         "VaniProcessorCpp",
+        "VaniSpeechCpp",
         .product(name: "FlutterFramework", package: "FlutterFramework"),
       ],
       path: "Sources/NitroVani"

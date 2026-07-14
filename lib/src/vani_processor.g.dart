@@ -134,7 +134,7 @@ class _VaniProcessorImpl extends VaniProcessor {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_processor',
-      'a32d2d4c5c423e60',
+      '9ca376451a3e714c',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_processor_nitro_bridge_checksum',
@@ -213,6 +213,12 @@ class _VaniProcessorImpl extends VaniProcessor {
       .asFunction<void Function(int, int, Pointer<NitroErrorFfi>)>(
         isLeaf: true,
       );
+  late final int Function(int, int, Pointer<NitroErrorFfi>)
+  _wavWriterCheckpointPtr = _dylib
+      .lookup<
+        NativeFunction<Int64 Function(Int64, Int64, Pointer<NitroErrorFfi>)>
+      >('vani_processor_wav_writer_checkpoint')
+      .asFunction<int Function(int, int, Pointer<NitroErrorFfi>)>(isLeaf: true);
   late final Pointer<Uint8> Function(int, Pointer<Utf8>, Pointer<NitroErrorFfi>)
   _wavInfoPtr = _dylib
       .lookupFunction<
@@ -601,6 +607,16 @@ class _VaniProcessorImpl extends VaniProcessor {
       _wavWriterAbortPtr(_instanceId, handle, _nitroErr);
       NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
     }, methodName: 'wavWriterAbort');
+  }
+
+  @override
+  int wavWriterCheckpoint(int handle) {
+    checkDisposed();
+    return NitroRuntime.callSync(() {
+      final res = _wavWriterCheckpointPtr(_instanceId, handle, _nitroErr);
+      NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
+      return res;
+    }, methodName: 'wavWriterCheckpoint');
   }
 
   @override

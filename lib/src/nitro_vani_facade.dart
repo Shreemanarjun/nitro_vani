@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'vani_audio.native.dart';
 import 'vani_permission.native.dart';
 import 'vani_processor.native.dart';
+import 'vani_speech.native.dart';
 
 /// Convenience facade over the three NitroVani modules.
 ///
@@ -16,6 +18,7 @@ class NitroVani {
   VaniPermission get permission => VaniPermission.instance;
   VaniAudio get audio => VaniAudio.instance;
   VaniProcessor get processor => VaniProcessor.instance;
+  VaniSpeech get speech => VaniSpeech.instance;
 
   /// Checks the mic permission and prompts when it is still undetermined.
   /// Returns the final status without ever prompting twice.
@@ -54,6 +57,75 @@ class NitroVani {
 }
 
 /// A live recording started via [NitroVani.startRecording].
+extension NitroVaniStreaming on NitroVani {
+  /// Real-time transcription of an arbitrary PCM stream (e.g.
+  /// `vani.audio.pcmStream` during capture, or your own source): feeds each
+  /// chunk into [VaniSpeech] and yields recognized segments live.
+  ///
+  /// Requires a model to be loaded first ([VaniSpeech.loadModel]). The
+  /// returned stream completes when [source] is done or its subscription is
+  /// cancelled, flushing the final transcript.
+  ///
+  /// ```dart
+  /// await vani.speech.loadModel(modelPath);
+  /// final sub = vani.transcribeStream(
+  ///   vani.audio.pcmStream.map((c) => c.pcmData),
+  ///   sampleRate: 16000,
+  /// ).listen((seg) => print('${seg.startMs}ms: ${seg.text}'));
+  /// await vani.startRecording(sampleRate: 16000);
+  /// ```
+  Stream<TranscriptSegment> transcribeStream(
+    Stream<Uint8List> source, {
+    int sampleRate = 16000,
+    String language = 'auto',
+  }) {
+    late StreamController<TranscriptSegment> controller;
+    StreamSubscription<Uint8List>? sourceSub;
+    StreamSubscription<TranscriptSegment>? segSub;
+    var finishing = false;
+
+    void addSegment(TranscriptSegment segment) {
+      if (!controller.isClosed) controller.add(segment);
+    }
+
+    // Idempotent teardown: stop feeding, flush the final transcript (its
+    // segments still flow through [segSub] into the controller), then close.
+    Future<void> finish({required bool closeController}) async {
+      if (finishing) return;
+      finishing = true;
+      await sourceSub?.cancel();
+      sourceSub = null;
+      if (speech.isTranscribing) {
+        await speech.stopLiveTranscription();
+      }
+      await segSub?.cancel();
+      segSub = null;
+      if (closeController && !controller.isClosed) {
+        await controller.close();
+      }
+    }
+
+    void start() {
+      segSub = speech.liveSegments.listen(addSegment);
+      speech.startLiveTranscription(sampleRate, language);
+      sourceSub = source.listen(
+        speech.feedAudio,
+        onDone: () => finish(closeController: true),
+        onError: (Object e, StackTrace s) {
+          if (!controller.isClosed) controller.addError(e, s);
+          finish(closeController: true);
+        },
+      );
+    }
+
+    controller = StreamController<TranscriptSegment>(
+      onListen: start,
+      onCancel: () => finish(closeController: false),
+    );
+    return controller.stream;
+  }
+}
+
 class RecordingSession {
   RecordingSession._(this._vani, this._wavHandle, this._sub, this.outputFile);
 

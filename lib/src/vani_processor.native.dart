@@ -35,6 +35,11 @@ abstract class VaniProcessor extends HybridObject {
   /// Closes a writer and deletes the partial file (error paths).
   void wavWriterAbort(int handle);
 
+  /// Flushes buffered PCM and patches the RIFF/data sizes on disk *without*
+  /// closing the writer — call periodically so a crash leaves a playable
+  /// file. Returns bytes written so far.
+  int wavWriterCheckpoint(int handle);
+
   // ── WAV reader ──
 
   /// Parses the WAV header only. Throws on a malformed or missing file.

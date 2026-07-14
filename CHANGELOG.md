@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.4.0
+
+Transcription module, streaming API, and recorder trust polish.
+
+### VaniSpeech (new module — shared C++, all platforms)
+
+On-device transcription with an explicit model lifecycle. The recognition
+engine is **swappable**: this build ships real VAD-based utterance
+segmentation with accurate per-segment timing and confidence; the recognized
+text is a documented placeholder and a whisper.cpp (GGML) backend plugs in at
+`transcribeSamples()` in `src/HybridVaniSpeech.cpp` (see the header there).
+
+* Lifecycle: `loadModel(path)` / `isModelLoaded` / `unloadModel()`.
+* One-shot: `transcribeFile(path, language)`, `transcribePcm(pcm, rate, language)`
+  → `Transcript` (segments with text/startMs/endMs/confidence/isFinal +
+  fullText + durationMs). Both throw until a model is loaded.
+* Live: `startLiveTranscription(rate, language)` → `feedAudio(pcm)` →
+  `stopLiveTranscription()`, with a `liveSegments` stream (non-final partials,
+  final at each utterance boundary) and an `isTranscribing` flag.
+
+### Streaming API
+
+* `NitroVani.transcribeStream(Stream<Uint8List>, sampleRate, language)` — pipe
+  any PCM stream (e.g. `audio.pcmStream.map((c) => c.pcmData)` during capture)
+  straight into VaniSpeech and receive recognized segments in real time;
+  completes and flushes when the source ends or the subscription is cancelled.
+
+### VaniProcessor
+
+* `wavWriterCheckpoint(handle)` — flush + patch RIFF/data sizes mid-write so a
+  crash leaves a playable file, without closing the writer.
+
+### Playback
+
+* Seamless replay: buffer refills now ride `.dataConsumed` completions with a
+  ~1 s pre-roll queue (late `.dataPlayedBack` callbacks were draining the
+  queue → per-second dropouts), position comes from the player's sample clock,
+  and the time-pitch unit is bypassed at 1×.
+
+### Example
+
+* Responsive redesign: a gradient hero header with live status pills (record /
+  play / model / library) and a light/dark/auto theme toggle; a single
+  scrolling column on phones that becomes an independently-scrolling two-pane
+  (capture · library) at ≥ 900 px for tablet and desktop windows.
+* Bundled light reference model (`assets/models/vani_reference.model`) loaded
+  on startup so transcription works out of the box.
+* Live transcript panel over the capture stream, a "Transcribe while
+  recording" toggle, and a model-status line.
+* New SPM `VaniSpeechCpp` target (relative-path forwarders, per the packaging
+  rule from 0.3.0).
+
+### Tests
+
+* 32 Patrol / 33 integration tests — green on Android emulator, macOS, and iOS
+  simulator. New oracles: model lifecycle + error paths, utterance-timing
+  accuracy, live streaming + flush, `transcribeStream` end-to-end, and the
+  crash-safe checkpoint.
+
 ## 0.3.0
 
 End-user experience batch — every Tier 1/Tier 2 API from the roadmap, plus

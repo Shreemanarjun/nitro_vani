@@ -25,7 +25,42 @@ class RecorderCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SectionHeader(icon: Icons.graphic_eq, title: 'Recorder'),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            // Transcription toggle + model status.
+            Watch((context) {
+              final ready = ctrl.modelLoaded.value;
+              return Row(
+                children: [
+                  Icon(
+                    ready ? Icons.check_circle : Icons.hourglass_empty,
+                    size: 15,
+                    color: ready
+                        ? context.vani.statusGood
+                        : Theme.of(context).hintColor,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      ready
+                          ? 'Transcription model loaded'
+                          : 'Loading transcription model…',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).hintColor,
+                      ),
+                    ),
+                  ),
+                  const Text('Transcribe', style: TextStyle(fontSize: 12)),
+                  Switch(
+                    value: ctrl.transcribeWhileRecording.value,
+                    onChanged: (ctrl.isCapturing.value || !ready)
+                        ? null
+                        : (v) => ctrl.transcribeWhileRecording.value = v,
+                  ),
+                ],
+              );
+            }),
+            const SizedBox(height: 8),
             Watch((context) {
               final capturing = ctrl.isCapturing.value;
               final paused = ctrl.isCapturepaused.value;
@@ -318,6 +353,53 @@ class RecorderCard extends StatelessWidget {
                                 : 'Speech ${clock(speechSecs)} ($speechPct%)',
                             silenceLabel: 'Silence ${clock(silenceSecs)}',
                           ),
+                          const SizedBox(height: 10),
+                          // Live transcription over the capture stream.
+                          Watch((context) {
+                            final text = ctrl.liveTranscript.value;
+                            return Container(
+                              width: double.infinity,
+                              constraints: const BoxConstraints(minHeight: 44),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: context.vani.chartSurface,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(Icons.subtitles_outlined,
+                                          size: 14,
+                                          color: Theme.of(context).hintColor),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'Live transcript',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Theme.of(context).hintColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    text.isEmpty ? 'Listening…' : text,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: text.isEmpty
+                                          ? Theme.of(context).hintColor
+                                          : Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
                         ],
                       );
                     }),

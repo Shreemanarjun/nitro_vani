@@ -1,6 +1,6 @@
 name: nitro_vani
 description: "Cross-platform audio capture, playback and PCM/WAV processing built on Nitro FFI: native capture per platform with a shared C++ processing core."
-version: 0.3.0
+version: 0.4.0
 homepage:
 
 environment:

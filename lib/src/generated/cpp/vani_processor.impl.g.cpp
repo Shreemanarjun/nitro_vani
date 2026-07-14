@@ -60,6 +60,12 @@ public:
         throw std::runtime_error("Not implemented: wavWriterAbort");
     }
 
+    int64_t wavWriterCheckpoint(int64_t handle) override {
+        // TODO: implement wavWriterCheckpoint
+        throw std::runtime_error("Not implemented: wavWriterCheckpoint");
+        // return 0;
+    }
+
     NitroCppBuffer wavInfo(const std::string& path) override {
         // TODO: implement wavInfo
         throw std::runtime_error("Not implemented: wavInfo");

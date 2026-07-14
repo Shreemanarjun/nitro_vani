@@ -57,6 +57,7 @@ NITRO_EXPORT int64_t vani_processor_wav_writer_open(int64_t instanceId, const ch
 NITRO_EXPORT void vani_processor_wav_writer_append(int64_t instanceId, int64_t handle, uint8_t* pcm, size_t pcm_length, NitroError* _nitro_err);
 NITRO_EXPORT void vani_processor_wav_writer_finalize(int64_t instanceId, int64_t handle, NitroError* _nitro_err, int64_t dart_port);
 NITRO_EXPORT void vani_processor_wav_writer_abort(int64_t instanceId, int64_t handle, NitroError* _nitro_err);
+NITRO_EXPORT int64_t vani_processor_wav_writer_checkpoint(int64_t instanceId, int64_t handle, NitroError* _nitro_err);
 NITRO_EXPORT void* vani_processor_wav_info(int64_t instanceId, const char* path, NitroError* _nitro_err);
 NITRO_EXPORT uint8_t* vani_processor_wav_read_pcm(int64_t instanceId, const char* path, NitroError* _nitro_err);
 NITRO_EXPORT void* vani_processor_compute_levels(int64_t instanceId, uint8_t* pcm, size_t pcm_length, NitroError* _nitro_err);

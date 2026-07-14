@@ -17,7 +17,7 @@ NITRO_EXPORT uint32_t vani_processor_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_processor_nitro_bridge_checksum(void) {
-    return "a32d2d4c5c423e60";
+    return "9ca376451a3e714c";
 }
 NITRO_EXPORT intptr_t vani_processor_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);
@@ -187,6 +187,21 @@ void vani_processor_wav_writer_abort(int64_t instanceId, int64_t handle, NitroEr
         _nitro_out_err(_nitro_err, "CppException", e.what());
     } catch (...) {
         _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+    }
+}
+
+int64_t vani_processor_wav_writer_checkpoint(int64_t instanceId, int64_t handle, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return 0; }
+    try {
+        return _impl->wavWriterCheckpoint(handle);
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return 0;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return 0;
     }
 }
 

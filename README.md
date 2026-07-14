@@ -70,9 +70,32 @@ final vadFlags = vani.processor.detectSpeech(pcm, 16000, 20, -45.0);
 // Replay through the speaker, chunks mirrored on replayStream, with seek
 await vani.audio.startReplay('$dir/take1.wav');
 await vani.audio.seekReplay(1500);            // jump to 1.5 s
+await vani.audio.setReplaySpeed(1.5);         // 1.5× (pitch-preserving on mobile)
 final posMs = vani.audio.replayPositionMs;    // live playback position
 await vani.audio.stopReplay();
+
+// Transcription (VaniSpeech) — load a model, then transcribe or stream
+await vani.speech.loadModel(modelPath);
+final transcript = await vani.speech.transcribeFile('$dir/take1.wav', 'auto');
+for (final seg in transcript.segments) {
+  print('${seg.startMs}–${seg.endMs}ms: ${seg.text}');
+}
+
+// Real-time: pipe the capture stream straight into transcription
+final sub = vani.transcribeStream(
+  vani.audio.pcmStream.map((c) => c.pcmData),
+  sampleRate: 16000,
+).listen((seg) => print('live: ${seg.text} (final: ${seg.isFinal})'));
+await vani.startRecording(sampleRate: 16000);
+// … later: await sub.cancel();
 ```
+
+> **Transcription engine.** `VaniSpeech` ships a swappable engine. The default
+> does real VAD-based utterance segmentation with accurate timing; its segment
+> *text* is a placeholder. A whisper.cpp (GGML) backend plugs in at
+> `transcribeSamples()` in `src/HybridVaniSpeech.cpp` — `loadModel()` would
+> load the `.gguf` weights there. The lifecycle, streaming, and record
+> marshaling are production-shaped and stay unchanged.
 
 Power users can skip the facade: `VaniPermission.instance`,
 `VaniAudio.instance`, and `VaniProcessor.instance` are exported directly.

@@ -1,0 +1,440 @@
+// VaniSpeech — on-device transcription with an explicit model lifecycle,
+// shared C++ on every platform.
+//
+// ── Engine architecture ──────────────────────────────────────────────────────
+// The recognition engine is SWAPPABLE. This reference build ships real
+// VAD-based utterance segmentation: it locates speech regions and assigns each
+// accurate start/end timing and a confidence from its energy. The recognized
+// TEXT is a documented placeholder ("[speech]") — a real acoustic model plugs
+// in at `transcribeSamples()`:
+//
+//   To integrate whisper.cpp (GGML):
+//     • loadModel(): whisper_init_from_file_with_params(modelPath) → store ctx.
+//     • unloadModel(): whisper_free(ctx).
+//     • transcribeSamples(): convert the segment's Int16 PCM to float32,
+//       resample to 16 kHz, whisper_full(...), then read whisper_full_n_segments
+//       / whisper_full_get_segment_text / _t0 / _t1 for word-level timing.
+//   The lifecycle, threading, streaming, and record marshaling below are
+//   production-shaped and stay unchanged.
+
+#include "vani_speech.native.g.h"
+
+#include "dart_api_dl.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+// ── Native-async post helpers ────────────────────────────────────────────────
+
+void postBool(int64_t dartPort, bool value) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kBool;
+    obj.value.as_bool = value;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+void postNull(int64_t dartPort) {
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kNull;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+// Posts a record's malloc'd [4B len][payload] buffer as a pointer; Dart
+// decodes it and frees via the <lib>_nitro_free export.
+void postRecord(int64_t dartPort, NitroCppBuffer buffer) {
+    if (!buffer.data) {
+        postNull(dartPort);
+        return;
+    }
+    Dart_CObject obj;
+    obj.type = Dart_CObject_kInt64;
+    obj.value.as_int64 = (int64_t)(intptr_t)buffer.data;
+    Dart_PostCObject_DL(dartPort, &obj);
+}
+
+void fillError(NitroError* err, const char* name, const std::string& message) {
+    if (!err) return;
+    err->hasError = 1;
+    err->name = strdup(name);
+    err->message = strdup(message.c_str());
+    err->code = nullptr;
+    err->stackTrace = nullptr;
+}
+
+// ── Minimal 16-bit PCM WAV reader ────────────────────────────────────────────
+
+struct DecodedWav {
+    std::vector<int16_t> samples; // mono (first channel)
+    int sampleRate = 0;
+};
+
+uint32_t readU32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+uint16_t readU16(const uint8_t* p) {
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+DecodedWav decodeWav(const std::string& path) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) throw std::runtime_error("Cannot open '" + path + "'");
+    struct Closer {
+        FILE* f;
+        ~Closer() { std::fclose(f); }
+    } closer{fp};
+
+    uint8_t riff[12];
+    if (std::fread(riff, 1, 12, fp) != 12 || std::memcmp(riff, "RIFF", 4) != 0 ||
+        std::memcmp(riff + 8, "WAVE", 4) != 0) {
+        throw std::runtime_error("Not a WAV file: " + path);
+    }
+    uint16_t channels = 0, bits = 0, format = 0;
+    uint32_t rate = 0;
+    DecodedWav out;
+    bool haveFmt = false;
+    while (true) {
+        uint8_t head[8];
+        if (std::fread(head, 1, 8, fp) != 8) break;
+        const uint32_t size = readU32(head + 4);
+        if (std::memcmp(head, "fmt ", 4) == 0) {
+            uint8_t fmt[16];
+            if (size < 16 || std::fread(fmt, 1, 16, fp) != 16) {
+                throw std::runtime_error("Malformed fmt chunk: " + path);
+            }
+            format = readU16(fmt);
+            channels = readU16(fmt + 2);
+            rate = readU32(fmt + 4);
+            bits = readU16(fmt + 14);
+            if (size > 16) std::fseek(fp, (long)(size - 16 + (size & 1)), SEEK_CUR);
+            haveFmt = true;
+        } else if (std::memcmp(head, "data", 4) == 0) {
+            if (!haveFmt) throw std::runtime_error("Missing fmt before data: " + path);
+            if (format != 1 || bits != 16 || channels == 0) {
+                throw std::runtime_error("Only 16-bit PCM WAV is supported: " + path);
+            }
+            const size_t frames = size / (channels * 2);
+            out.samples.resize(frames);
+            std::vector<int16_t> frame(channels);
+            for (size_t i = 0; i < frames; i++) {
+                if (std::fread(frame.data(), 2, channels, fp) != channels) break;
+                out.samples[i] = frame[0]; // downmix to first channel
+            }
+            out.sampleRate = (int)rate;
+            return out;
+        } else {
+            std::fseek(fp, (long)(size + (size & 1)), SEEK_CUR);
+        }
+    }
+    throw std::runtime_error("Missing data chunk in WAV: " + path);
+}
+
+// ── VAD utterance segmentation (the reference engine core) ────────────────────
+
+struct Utterance {
+    int64_t startMs;
+    int64_t endMs;
+    double confidence;
+};
+
+// Groups 20 ms speech windows into utterances, bridging gaps < mergeGapMs and
+// dropping utterances shorter than minMs.
+std::vector<Utterance> segment(const int16_t* samples, size_t count,
+                               int sampleRate) {
+    std::vector<Utterance> result;
+    if (sampleRate <= 0 || count == 0) return result;
+
+    const double thresholdDb = -45.0;
+    const int windowMs = 20;
+    const int64_t mergeGapMs = 300;
+    const int64_t minMs = 100;
+    const size_t windowSamples = (size_t)(sampleRate * windowMs / 1000);
+    if (windowSamples == 0) return result;
+
+    int64_t curStart = -1, curEnd = -1, gapMs = 0;
+    double curEnergySum = 0.0;
+    int curWindows = 0;
+
+    auto flush = [&]() {
+        if (curStart >= 0 && curEnd - curStart >= minMs) {
+            const double meanDb = curWindows ? curEnergySum / curWindows : -80.0;
+            const double conf = std::min(std::max((meanDb + 60.0) / 45.0, 0.0), 1.0);
+            result.push_back({curStart, curEnd, conf});
+        }
+        curStart = curEnd = -1;
+        curEnergySum = 0.0;
+        curWindows = 0;
+    };
+
+    const size_t windows = (count + windowSamples - 1) / windowSamples;
+    for (size_t w = 0; w < windows; w++) {
+        const size_t begin = w * windowSamples;
+        const size_t end = begin + windowSamples < count ? begin + windowSamples : count;
+        double sumSquares = 0.0;
+        for (size_t i = begin; i < end; i++) {
+            const double v = (double)samples[i] / 32768.0;
+            sumSquares += v * v;
+        }
+        const size_t n = end - begin;
+        const double rms = n ? std::sqrt(sumSquares / (double)n) : 0.0;
+        const double db = rms <= 1e-9 ? -180.0 : 20.0 * std::log10(rms);
+        const int64_t tMs = (int64_t)w * windowMs;
+        if (db > thresholdDb) {
+            if (curStart < 0) curStart = tMs;
+            curEnd = tMs + windowMs;
+            curEnergySum += db;
+            curWindows++;
+            gapMs = 0;
+        } else if (curStart >= 0) {
+            gapMs += windowMs;
+            if (gapMs >= mergeGapMs) flush();
+        }
+    }
+    flush();
+    return result;
+}
+
+// ── The swappable recognition seam ───────────────────────────────────────────
+// Given one utterance's PCM, return recognized text. The reference build
+// returns a placeholder; a whisper.cpp backend runs inference here.
+std::string transcribeSamples(const int16_t* /*samples*/, size_t /*count*/,
+                              int /*sampleRate*/, const std::string& /*language*/) {
+    return "[speech]";
+}
+
+TranscriptSegment toSegment(const Utterance& u, const int16_t* samples,
+                            size_t count, int sampleRate,
+                            const std::string& language, bool isFinal) {
+    const size_t begin =
+        (size_t)std::min((int64_t)count, u.startMs * sampleRate / 1000);
+    const size_t end =
+        (size_t)std::min((int64_t)count, u.endMs * sampleRate / 1000);
+    TranscriptSegment seg;
+    seg.text = transcribeSamples(samples + begin,
+                                 end > begin ? end - begin : 0, sampleRate,
+                                 language);
+    seg.startMs = u.startMs;
+    seg.endMs = u.endMs;
+    seg.confidence = u.confidence;
+    seg.isFinal = isFinal;
+    return seg;
+}
+
+Transcript buildTranscript(const int16_t* samples, size_t count, int sampleRate,
+                           const std::string& language) {
+    const auto utterances = segment(samples, count, sampleRate);
+    Transcript t;
+    std::string full;
+    for (const auto& u : utterances) {
+        auto seg = toSegment(u, samples, count, sampleRate, language, true);
+        if (!full.empty()) full += " ";
+        full += seg.text;
+        t.segments.push_back(std::move(seg));
+    }
+    t.fullText = full;
+    t.durationMs =
+        sampleRate ? (int64_t)count * 1000 / sampleRate : 0;
+    return t;
+}
+
+// ── Implementation ───────────────────────────────────────────────────────────
+
+class VaniSpeechImpl final : public HybridVaniSpeech {
+public:
+    // ── Model lifecycle ──
+
+    void loadModel(const std::string& modelPath, NitroError* _nitro_err,
+                   int64_t dartPort) override {
+        std::thread([this, modelPath, _nitro_err, dartPort] {
+            // Reference engine: validate the file exists and is non-empty
+            // (a whisper backend would load GGML weights here).
+            FILE* fp = std::fopen(modelPath.c_str(), "rb");
+            if (!fp) {
+                fillError(_nitro_err, "IOError",
+                          "Model file not found: " + modelPath);
+                postNull(dartPort);
+                return;
+            }
+            std::fseek(fp, 0, SEEK_END);
+            const long size = std::ftell(fp);
+            std::fclose(fp);
+            if (size <= 0) {
+                fillError(_nitro_err, "ArgumentError",
+                          "Model file is empty: " + modelPath);
+                postNull(dartPort);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _modelPath = modelPath;
+                _modelLoaded.store(true);
+            }
+            postBool(dartPort, true);
+        }).detach();
+    }
+
+    bool get_isModelLoaded() const override { return _modelLoaded.load(); }
+
+    void unloadModel() override {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _modelLoaded.store(false);
+        _modelPath.clear();
+    }
+
+    // ── One-shot transcription ──
+
+    void transcribeFile(const std::string& path, const std::string& language,
+                        NitroError* _nitro_err, int64_t dartPort) override {
+        std::thread([this, path, language, _nitro_err, dartPort] {
+            if (!_modelLoaded.load()) {
+                fillError(_nitro_err, "StateError",
+                          "No model loaded — call loadModel() first");
+                postNull(dartPort);
+                return;
+            }
+            try {
+                const DecodedWav wav = decodeWav(path);
+                const Transcript t = buildTranscript(
+                    wav.samples.data(), wav.samples.size(), wav.sampleRate,
+                    language);
+                postRecord(dartPort, t.toNativeBuffer());
+            } catch (const std::exception& e) {
+                fillError(_nitro_err, "IOError", e.what());
+                postNull(dartPort);
+            }
+        }).detach();
+    }
+
+    void transcribePcm(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate,
+                       const std::string& language, NitroError* _nitro_err,
+                       int64_t dartPort) override {
+        if (!_modelLoaded.load()) {
+            fillError(_nitro_err, "StateError",
+                      "No model loaded — call loadModel() first");
+            postNull(dartPort);
+            return;
+        }
+        // Copy the borrowed param before leaving the call (it is non-owning).
+        auto samples = std::make_shared<std::vector<int16_t>>(
+            (const int16_t*)pcm, (const int16_t*)(pcm + (pcm_length & ~(size_t)1)));
+        std::thread([this, samples, sampleRate, language, dartPort] {
+            const Transcript t = buildTranscript(
+                samples->data(), samples->size(), (int)sampleRate, language);
+            postRecord(dartPort, t.toNativeBuffer());
+        }).detach();
+    }
+
+    // ── Live transcription ──
+
+    void startLiveTranscription(int64_t sampleRate,
+                                const std::string& language) override {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!_modelLoaded.load()) {
+            throw std::runtime_error("No model loaded — call loadModel() first");
+        }
+        if (_transcribing.load()) {
+            throw std::runtime_error("A live session is already active");
+        }
+        _liveSampleRate = (int)sampleRate;
+        _liveLanguage = language;
+        _liveSamples.clear();
+        _liveEmittedUpToMs = 0;
+        _transcribing.store(true);
+    }
+
+    void feedAudio(const uint8_t* pcm, size_t pcm_length) override {
+        if (!_transcribing.load()) return;
+        std::lock_guard<std::mutex> lock(_mutex);
+        const int16_t* in = (const int16_t*)pcm;
+        _liveSamples.insert(_liveSamples.end(), in,
+                            in + (pcm_length / 2));
+
+        // Re-segment the accumulated audio. Utterances that end before the
+        // current tail (i.e. followed by silence) are finalized and emitted
+        // once; the trailing in-progress utterance is emitted as non-final.
+        const auto utterances = segment(_liveSamples.data(),
+                                        _liveSamples.size(), _liveSampleRate);
+        if (utterances.empty()) return;
+        const int64_t totalMs =
+            (int64_t)_liveSamples.size() * 1000 / _liveSampleRate;
+
+        for (const auto& u : utterances) {
+            const bool trailing = u.endMs >= totalMs - 40; // within one window
+            if (!trailing && u.endMs > _liveEmittedUpToMs) {
+                auto seg = toSegment(u, _liveSamples.data(), _liveSamples.size(),
+                                     _liveSampleRate, _liveLanguage, true);
+                emit_liveSegments(seg.toNativeBuffer());
+                _liveEmittedUpToMs = u.endMs;
+            } else if (trailing) {
+                auto seg = toSegment(u, _liveSamples.data(), _liveSamples.size(),
+                                     _liveSampleRate, _liveLanguage, false);
+                emit_liveSegments(seg.toNativeBuffer());
+            }
+        }
+    }
+
+    void stopLiveTranscription(NitroError* /*_nitro_err*/,
+                               int64_t dartPort) override {
+        std::vector<int16_t> samples;
+        int sampleRate;
+        std::string language;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _transcribing.store(false);
+            samples.swap(_liveSamples);
+            sampleRate = _liveSampleRate;
+            language = _liveLanguage;
+            _liveEmittedUpToMs = 0;
+        }
+        // Full transcript of everything fed. Emit the final closing segment
+        // for any trailing utterance so subscribers see it as final too.
+        const Transcript t =
+            buildTranscript(samples.data(), samples.size(), sampleRate, language);
+        if (!t.segments.empty()) {
+            emit_liveSegments(t.segments.back().toNativeBuffer());
+        }
+        postRecord(dartPort, t.toNativeBuffer());
+    }
+
+    bool get_isTranscribing() const override { return _transcribing.load(); }
+
+private:
+    std::mutex _mutex;
+    std::atomic<bool> _modelLoaded{false};
+    std::atomic<bool> _transcribing{false};
+    std::string _modelPath;
+
+    // Live session state (guarded by _mutex).
+    std::vector<int16_t> _liveSamples;
+    int _liveSampleRate = 16000;
+    std::string _liveLanguage;
+    int64_t _liveEmittedUpToMs = 0;
+};
+
+VaniSpeechImpl g_speechImpl;
+
+} // namespace
+
+#if defined(_MSC_VER)
+static int _vani_speech_autoregister = (vani_speech_register_impl(&g_speechImpl), 0);
+#else
+__attribute__((constructor)) static void _vani_speech_autoregister() {
+    vani_speech_register_impl(&g_speechImpl);
+}
+#endif

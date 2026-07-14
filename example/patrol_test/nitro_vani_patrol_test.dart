@@ -502,6 +502,157 @@ void main() {
     expect(peakBand, inInclusiveRange(5, 10));
   });
 
+  // ── Crash-safe recording ──
+
+  patrolTest('wavWriterCheckpoint leaves a playable file mid-write', ($) async {
+    final path = tmpPath('checkpoint.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 500, amplitude: 0.3));
+    final checkpointed = vani.processor.wavWriterCheckpoint(handle);
+    expect(checkpointed, 16000);
+
+    // The file is valid and reports the checkpointed data even before close.
+    final info = vani.processor.wavInfo(path);
+    expect(info.dataBytes, 16000);
+    expect(info.durationMs, 500);
+
+    // Writing continues afterward.
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 500, amplitude: 0.3));
+    final total = await vani.processor.wavWriterFinalize(handle);
+    expect(total, 32000);
+    File(path).deleteSync();
+  });
+
+  // ── Transcription (VaniSpeech) ──
+
+  Future<String> makeModelFile() async {
+    final path = tmpPath('model.bin');
+    File(path).writeAsBytesSync(List.filled(1024, 7));
+    return path;
+  }
+
+  patrolTest('transcribe requires a loaded model', ($) async {
+    if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+    final path = tmpPath('needs_model.wav');
+    final h = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(h, sinePcm(ms: 300));
+    await vani.processor.wavWriterFinalize(h);
+
+    await expectLater(
+      vani.speech.transcribeFile(path, 'auto'),
+      throwsA(anything),
+    );
+    File(path).deleteSync();
+  });
+
+  patrolTest('loadModel-isModelLoaded-unloadModel lifecycle', ($) async {
+    final model = await makeModelFile();
+    expect(await vani.speech.loadModel(model), isTrue);
+    expect(vani.speech.isModelLoaded, isTrue);
+    vani.speech.unloadModel();
+    expect(vani.speech.isModelLoaded, isFalse);
+
+    await expectLater(
+      vani.speech.loadModel(tmpPath('does_not_exist.bin')),
+      throwsA(anything),
+    );
+    File(model).deleteSync();
+  });
+
+  patrolTest('transcribeFile segments utterances with accurate timing', ($) async {
+    final model = await makeModelFile();
+    await vani.speech.loadModel(model);
+
+    // tone (0–500ms) · silence (500–1000ms) · tone (1000–1500ms)
+    final tone = sinePcm(ms: 500, amplitude: 0.5);
+    final pcm = Uint8List(tone.length * 3)
+      ..setRange(0, tone.length, tone)
+      ..setRange(tone.length * 2, tone.length * 3, tone);
+    final path = tmpPath('utterances.wav');
+    final h = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(h, pcm);
+    await vani.processor.wavWriterFinalize(h);
+
+    final transcript = await vani.speech.transcribeFile(path, 'auto');
+    expect(transcript.segments.length, 2,
+        reason: 'two tones separated by silence → two utterances');
+    expect(transcript.durationMs, closeTo(1500, 60));
+    final first = transcript.segments[0];
+    expect(first.startMs, lessThan(60));
+    expect(first.endMs, closeTo(500, 80));
+    expect(first.confidence, greaterThan(0.0));
+    expect(transcript.segments[1].startMs, closeTo(1000, 80));
+    expect(transcript.fullText, isNotEmpty);
+
+    File(path).deleteSync();
+    File(model).deleteSync();
+    vani.speech.unloadModel();
+  });
+
+  patrolTest('live transcription streams segments and flushes on stop', ($) async {
+    final model = await makeModelFile();
+    await vani.speech.loadModel(model);
+
+    final segments = <TranscriptSegment>[];
+    final sub = vani.speech.liveSegments.listen(segments.add);
+
+    vani.speech.startLiveTranscription(16000, 'auto');
+    expect(vani.speech.isTranscribing, isTrue);
+
+    // Feed: tone, silence (closes utterance 1), tone.
+    vani.speech.feedAudio(sinePcm(ms: 500, amplitude: 0.5));
+    vani.speech.feedAudio(Uint8List(16000)); // 500 ms silence
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    vani.speech.feedAudio(sinePcm(ms: 500, amplitude: 0.5));
+
+    final transcript = await vani.speech.stopLiveTranscription();
+    await sub.cancel();
+
+    expect(vani.speech.isTranscribing, isFalse);
+    expect(segments, isNotEmpty,
+        reason: 'live segments must stream while feeding');
+    expect(segments.any((s) => s.isFinal), isTrue);
+    expect(transcript.segments.length, greaterThanOrEqualTo(2));
+
+    File(model).deleteSync();
+    vani.speech.unloadModel();
+  });
+
+  patrolTest('transcribeStream turns a PCM stream into live segments', ($) async {
+    final model = await makeModelFile();
+    await vani.speech.loadModel(model);
+
+    // A source stream: tone, silence, tone — fed in 100 ms chunks.
+    final tone = sinePcm(ms: 500, amplitude: 0.5);
+    final silence = Uint8List(16000); // 500 ms
+    final full = Uint8List(tone.length * 2 + silence.length)
+      ..setRange(0, tone.length, tone)
+      ..setRange(tone.length, tone.length + silence.length, silence)
+      ..setRange(tone.length + silence.length,
+          tone.length * 2 + silence.length, tone);
+
+    Stream<Uint8List> chunked() async* {
+      const step = 3200; // 100 ms @ 16 kHz
+      for (var i = 0; i < full.length; i += step) {
+        yield Uint8List.sublistView(
+            full, i, math.min(i + step, full.length));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    final segments = <TranscriptSegment>[];
+    await vani
+        .transcribeStream(chunked(), sampleRate: 16000)
+        .forEach(segments.add);
+
+    expect(vani.speech.isTranscribing, isFalse,
+        reason: 'the stream must stop the live session on completion');
+    expect(segments.where((s) => s.isFinal), isNotEmpty);
+
+    File(model).deleteSync();
+    vani.speech.unloadModel();
+  });
+
   patrolTest('replay completes a 2 s file in real time (no stalling)', ($) async {
     final path = tmpPath('gapless.wav');
     final handle = vani.processor.wavWriterOpen(path, 16000, 1);

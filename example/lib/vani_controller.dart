@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
@@ -52,6 +53,18 @@ class VaniController {
 
   /// Energy threshold for live VAD tinting, in dBFS.
   static const double vadThresholdDb = -45.0;
+
+  // --- Transcription ---
+  final modelLoaded = signal(false);
+
+  /// Live transcript text accumulated during recording (from transcribeStream).
+  final liveTranscript = signal('');
+
+  /// Whether live transcription runs alongside capture.
+  final transcribeWhileRecording = signal(true);
+
+  StreamSubscription<plugin.TranscriptSegment>? _transcriptSub;
+  final _liveSegments = <plugin.TranscriptSegment>[];
 
   // --- Replay ---
   final isReplaying = signal(false);
@@ -147,8 +160,24 @@ class VaniController {
       }
     });
     await loadInputDevices();
+    await _loadBundledModel();
     _recordingsDir = await _getRecordingsDir();
     await refreshRecordings();
+  }
+
+  /// Copies the bundled reference model out of assets and loads it, so live
+  /// transcription works out of the box.
+  Future<void> _loadBundledModel() async {
+    try {
+      final bytes = await rootBundle.load('assets/models/vani_reference.model');
+      final dir = await getApplicationSupportDirectory();
+      final file = File('${dir.path}/vani_reference.model');
+      await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
+      modelLoaded.value = await _vani.speech.loadModel(file.path);
+    } catch (e) {
+      error.value = 'Model load failed: $e';
+      modelLoaded.value = false;
+    }
   }
 
   Future<void> loadInputDevices() async {
@@ -264,6 +293,30 @@ class VaniController {
         _updateVisuals(chunk);
       });
 
+      // Live transcription over the capture stream (feeds pcmStream straight
+      // into VaniSpeech via the facade's transcribeStream).
+      if (transcribeWhileRecording.value && modelLoaded.value) {
+        liveTranscript.value = '';
+        _liveSegments.clear();
+        _transcriptSub = _vani
+            .transcribeStream(
+              _vani.audio.pcmStream.map((c) => c.pcmData),
+              sampleRate: selectedSampleRate.value,
+            )
+            .listen((segment) {
+          // Non-final segments replace the tail; final segments commit it.
+          final committed =
+              _liveSegments.where((s) => s.isFinal).map((s) => s.text).join(' ');
+          if (segment.isFinal) {
+            _liveSegments.add(segment);
+            liveTranscript.value =
+                '$committed ${segment.text}'.trim();
+          } else {
+            liveTranscript.value = '$committed ${segment.text}'.trim();
+          }
+        });
+      }
+
       _session = await _vani.startRecording(
         sampleRate: selectedSampleRate.value,
         outputFile: filePath,
@@ -282,6 +335,9 @@ class VaniController {
 
   Future<void> stopCapture() async {
     isLoading.value = true;
+    // Tear down live transcription first so the source stream ends cleanly.
+    await _transcriptSub?.cancel();
+    _transcriptSub = null;
     try {
       final bytesWritten = await _session?.stop() ?? 0;
       _session = null;
@@ -523,6 +579,7 @@ class VaniController {
     _pcmSub?.cancel();
     _replaySub?.cancel();
     _eventsSub?.cancel();
+    _transcriptSub?.cancel();
     permissionStatus.dispose();
     isCapturing.dispose();
     isCapturepaused.dispose();
@@ -552,6 +609,9 @@ class VaniController {
     replayPositionMs.dispose();
     replayDurationMs.dispose();
     recordings.dispose();
+    modelLoaded.dispose();
+    liveTranscript.dispose();
+    transcribeWhileRecording.dispose();
     replaySpeed.dispose();
     inputDevices.dispose();
     selectedInputDevice.dispose();
