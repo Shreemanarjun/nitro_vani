@@ -1,6 +1,10 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// One C/C++ target per Nitro module — the generated Swift bridges import
+// Vani<Module>Cpp for the Dart C API types used by @nitroNativeAsync stubs.
+// dart_api_dl.c is compiled ONCE (in VaniProcessorCpp) to avoid duplicate
+// symbol definitions of the Dart_*_DL function pointers.
 let package = Package(
   name: "nitro_vani",
   platforms: [.iOS(.v13)],
@@ -12,8 +16,26 @@ let package = Package(
   ],
   targets: [
     .target(
-      name: "NitroVaniCpp",
-      path: "Sources/NitroVaniCpp",
+      name: "VaniPermissionCpp",
+      path: "Sources/VaniPermissionCpp",
+      publicHeadersPath: "include",
+      cxxSettings: [
+        .headerSearchPath("include"),
+        .unsafeFlags(["-std=c++17"])
+      ]
+    ),
+    .target(
+      name: "VaniAudioCpp",
+      path: "Sources/VaniAudioCpp",
+      publicHeadersPath: "include",
+      cxxSettings: [
+        .headerSearchPath("include"),
+        .unsafeFlags(["-std=c++17"])
+      ]
+    ),
+    .target(
+      name: "VaniProcessorCpp",
+      path: "Sources/VaniProcessorCpp",
       publicHeadersPath: "include",
       cxxSettings: [
         .headerSearchPath("include"),
@@ -23,7 +45,9 @@ let package = Package(
     .target(
       name: "nitro_vani",
       dependencies: [
-        "NitroVaniCpp",
+        "VaniPermissionCpp",
+        "VaniAudioCpp",
+        "VaniProcessorCpp",
         .product(name: "FlutterFramework", package: "FlutterFramework"),
       ],
       path: "Sources/NitroVani"

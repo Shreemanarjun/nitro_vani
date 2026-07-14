@@ -1,0 +1,415 @@
+import AVFoundation
+import Combine
+import Foundation
+
+/// Native implementation of HybridVaniAudioProtocol (iOS + macOS).
+/// Keep ios/Classes and macos/Classes copies of this file identical.
+///
+/// Capture: AVAudioEngine input tap → AVAudioConverter to 16-bit mono PCM at
+/// the *requested* sample rate (the hardware rate is usually 44.1/48 kHz).
+/// Replay: AVAudioPlayerNode with a tap on its output feeding replayStream.
+/// No file writing here — WAV files are owned by the shared C++ VaniProcessor.
+///
+/// Buffer lifetime: emitted PcmChunk.pcmData pointers come from a bounded
+/// rotating pool. The Nitro bridge keeps zero-copy buffers native-owned with
+/// no per-chunk release callback, so the pool bounds memory while giving Dart
+/// consumers seconds to read a chunk before its slot is reused.
+final class ChunkBufferPool {
+    private static let slotCount = 64
+    private var slots: [(pointer: UnsafeMutablePointer<UInt8>?, capacity: Int)] =
+        Array(repeating: (nil, 0), count: ChunkBufferPool.slotCount)
+    private var nextSlot = 0
+    private let lock = NSLock()
+
+    func acquire(_ bytes: Int) -> UnsafeMutablePointer<UInt8> {
+        lock.lock()
+        defer { lock.unlock() }
+        let index = nextSlot % ChunkBufferPool.slotCount
+        nextSlot += 1
+        if slots[index].capacity < bytes {
+            slots[index].pointer?.deallocate()
+            slots[index] = (UnsafeMutablePointer<UInt8>.allocate(capacity: bytes), bytes)
+        }
+        return slots[index].pointer!
+    }
+}
+
+public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
+
+    private let pcmPool = ChunkBufferPool()
+    private let replayPool = ChunkBufferPool()
+
+    private let stateLock = NSLock()
+
+    // Capture state
+    private var captureEngine: AVAudioEngine?
+    private var captureConverter: AVAudioConverter?
+    private var _isCapturing = false
+    private var _isCapturePaused = false
+
+    // Replay state
+    private var replayEngine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var currentPlaybackSessionId: UUID?
+    private var _isReplaying = false
+    private var _isReplayPaused = false
+    private let replayPumpQueue = DispatchQueue(label: "dev.shreeman.nitro_vani.replay")
+
+    private let _pcmSubject = PassthroughSubject<PcmChunk, Never>()
+    private let _replaySubject = PassthroughSubject<PcmChunk, Never>()
+
+    public var isCapturing: Bool { _isCapturing }
+    public var isReplaying: Bool { _isReplaying }
+
+    public var pcmStream: AnyPublisher<PcmChunk, Never> {
+        _pcmSubject.eraseToAnyPublisher()
+    }
+
+    public var replayStream: AnyPublisher<PcmChunk, Never> {
+        _replaySubject.eraseToAnyPublisher()
+    }
+
+    // MARK: - Capture
+
+    public func startCapture(sampleRate: Int64) async throws {
+        try startCaptureBlocking(sampleRate: sampleRate)
+    }
+
+    // Synchronous body: NSLock must not be used directly in async contexts
+    // (Swift 6 error). Nothing here suspends while the lock is held.
+    private func startCaptureBlocking(sampleRate: Int64) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !_isCapturing else { return }
+
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw NSError(
+                domain: "NitroVani", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Microphone permission not granted"]
+            )
+        }
+
+        #if os(iOS)
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(
+            .playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth]
+        )
+        try audioSession.setActive(true)
+        #endif
+
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let hwFormat = inputNode.outputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            throw NSError(
+                domain: "NitroVani", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "No audio input device available"]
+            )
+        }
+
+        guard
+            let outFormat = AVAudioFormat(
+                commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate),
+                channels: 1, interleaved: true
+            ),
+            let converter = AVAudioConverter(from: hwFormat, to: outFormat)
+        else {
+            throw NSError(
+                domain: "NitroVani", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Unsupported capture sample rate: \(sampleRate)"]
+            )
+        }
+
+        inputNode.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) {
+            [weak self] buffer, _ in
+            guard let self, self._isCapturing, !self._isCapturePaused else { return }
+            self.convertAndEmit(
+                buffer: buffer, converter: converter, outFormat: outFormat,
+                subject: self._pcmSubject, chunkSampleRate: sampleRate,
+                pool: self.pcmPool
+            )
+        }
+
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw error
+        }
+
+        captureEngine = engine
+        captureConverter = converter
+        _isCapturePaused = false
+        _isCapturing = true
+    }
+
+    public func stopCapture() async throws {
+        stopCaptureBlocking()
+    }
+
+    private func stopCaptureBlocking() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard _isCapturing else { return }
+
+        _isCapturing = false
+        _isCapturePaused = false
+        captureEngine?.inputNode.removeTap(onBus: 0)
+        captureEngine?.stop()
+        captureEngine = nil
+        captureConverter = nil
+    }
+
+    public func pauseCapture() {
+        guard _isCapturing else { return }
+        _isCapturePaused = true
+    }
+
+    public func resumeCapture() {
+        guard _isCapturing else { return }
+        _isCapturePaused = false
+    }
+
+    // MARK: - Replay
+
+    public func startReplay(filePath: String) async throws {
+        try startReplayBlocking(filePath: filePath)
+    }
+
+    private func startReplayBlocking(filePath: String) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !_isReplaying else { return }
+
+        guard FileManager.default.fileExists(atPath: filePath) else {
+            throw NSError(
+                domain: "NitroVani", code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "Replay file not found: \(filePath)"]
+            )
+        }
+
+        let url = URL(fileURLWithPath: filePath)
+        let audioFile = try AVAudioFile(forReading: url)
+        let format = audioFile.processingFormat
+
+        #if os(iOS)
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.playback, mode: .default)
+        try audioSession.setActive(true)
+        #endif
+
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+
+        let fileSampleRate = Int64(format.sampleRate)
+        let outFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16, sampleRate: format.sampleRate,
+            channels: 1, interleaved: true
+        )
+        let converter = outFormat.flatMap { AVAudioConverter(from: format, to: $0) }
+
+        let sessionId = UUID()
+        currentPlaybackSessionId = sessionId
+
+        do {
+            try engine.start()
+        } catch {
+            currentPlaybackSessionId = nil
+            throw error
+        }
+
+        replayEngine = engine
+        playerNode = player
+        _isReplayPaused = false
+        _isReplaying = true
+        player.play()
+
+        // Buffer pump: read → scheduleBuffer(.dataPlayedBack) → on played,
+        // emit the decoded chunk and schedule the next read. Two buffers stay
+        // queued so playback never starves. All pump state lives on
+        // replayPumpQueue; completion handlers only dispatch there, so they
+        // never block AVAudioPlayerNode's completion queue (the documented
+        // stop()-from-completion deadlock).
+        let context = ReplayPumpContext(
+            sessionId: sessionId,
+            audioFile: audioFile,
+            player: player,
+            converter: converter,
+            outFormat: outFormat,
+            fileSampleRate: fileSampleRate
+        )
+        replayPumpQueue.async {
+            self.pumpNextReplayBuffer(context)
+            self.pumpNextReplayBuffer(context)
+        }
+    }
+
+    /// Immutable per-session pump inputs.
+    private final class ReplayPumpContext {
+        let sessionId: UUID
+        let audioFile: AVAudioFile
+        let player: AVAudioPlayerNode
+        let converter: AVAudioConverter?
+        let outFormat: AVAudioFormat?
+        let fileSampleRate: Int64
+        var outstanding = 0 // buffers scheduled but not yet played (pump queue only)
+        var reachedEnd = false // pump queue only
+
+        init(
+            sessionId: UUID, audioFile: AVAudioFile, player: AVAudioPlayerNode,
+            converter: AVAudioConverter?, outFormat: AVAudioFormat?,
+            fileSampleRate: Int64
+        ) {
+            self.sessionId = sessionId
+            self.audioFile = audioFile
+            self.player = player
+            self.converter = converter
+            self.outFormat = outFormat
+            self.fileSampleRate = fileSampleRate
+        }
+    }
+
+    /// Runs on replayPumpQueue only.
+    private func pumpNextReplayBuffer(_ context: ReplayPumpContext) {
+        guard _isReplaying, currentPlaybackSessionId == context.sessionId,
+              !context.reachedEnd
+        else { return }
+
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: context.audioFile.processingFormat, frameCapacity: 4096
+        ) else { return }
+        do {
+            try context.audioFile.read(into: buffer)
+        } catch {
+            buffer.frameLength = 0
+        }
+
+        if buffer.frameLength == 0 {
+            context.reachedEnd = true
+            finishReplayIfDrained(context)
+            return
+        }
+
+        context.outstanding += 1
+        context.player.scheduleBuffer(
+            buffer, completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            self?.replayPumpQueue.async {
+                guard let self else { return }
+                context.outstanding -= 1
+                if self._isReplaying,
+                   self.currentPlaybackSessionId == context.sessionId,
+                   !self._isReplayPaused,
+                   let converter = context.converter,
+                   let outFormat = context.outFormat {
+                    self.convertAndEmit(
+                        buffer: buffer, converter: converter, outFormat: outFormat,
+                        subject: self._replaySubject,
+                        chunkSampleRate: context.fileSampleRate,
+                        pool: self.replayPool
+                    )
+                }
+                self.pumpNextReplayBuffer(context)
+                self.finishReplayIfDrained(context)
+            }
+        }
+    }
+
+    /// Runs on replayPumpQueue only. Tears the session down once the file is
+    /// fully read AND every scheduled buffer has finished playing.
+    private func finishReplayIfDrained(_ context: ReplayPumpContext) {
+        guard context.reachedEnd, context.outstanding <= 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            defer { self.stateLock.unlock() }
+            guard self.currentPlaybackSessionId == context.sessionId else { return }
+            self.teardownReplayLocked()
+        }
+    }
+
+    public func stopReplay() async throws {
+        stopReplayBlocking()
+    }
+
+    private func stopReplayBlocking() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard _isReplaying else { return }
+        teardownReplayLocked()
+    }
+
+    public func pauseReplay() {
+        guard _isReplaying else { return }
+        _isReplayPaused = true
+        playerNode?.pause()
+    }
+
+    public func resumeReplay() {
+        guard _isReplaying else { return }
+        _isReplayPaused = false
+        playerNode?.play()
+    }
+
+    /// Must be called with stateLock held.
+    private func teardownReplayLocked() {
+        _isReplaying = false
+        _isReplayPaused = false
+        currentPlaybackSessionId = nil
+        playerNode?.stop()
+        replayEngine?.stop()
+        playerNode = nil
+        replayEngine = nil
+    }
+
+    // MARK: - Conversion
+
+    /// Converts a float32 hardware-format buffer to 16-bit mono PCM at the
+    /// converter's output rate and emits it as a zero-copy PcmChunk whose
+    /// buffer comes from [pool] (see ChunkBufferPool lifetime notes).
+    private func convertAndEmit(
+        buffer: AVAudioPCMBuffer,
+        converter: AVAudioConverter,
+        outFormat: AVAudioFormat,
+        subject: PassthroughSubject<PcmChunk, Never>,
+        chunkSampleRate: Int64,
+        pool: ChunkBufferPool
+    ) {
+        let ratio = outFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
+        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity)
+        else { return }
+
+        var consumed = false
+        let status = converter.convert(to: outBuffer, error: nil) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, outBuffer.frameLength > 0,
+              let samples = outBuffer.int16ChannelData?[0]
+        else { return }
+
+        let frameCount = Int(outBuffer.frameLength)
+        let byteCount = frameCount * 2
+        let pcmPtr = pool.acquire(byteCount)
+        pcmPtr.withMemoryRebound(to: Int16.self, capacity: frameCount) { dst in
+            dst.update(from: samples, count: frameCount)
+        }
+
+        subject.send(
+            PcmChunk(
+                pcmData: pcmPtr,
+                pcmDataLength: Int64(byteCount),
+                timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+                sampleRate: chunkSampleRate
+            )
+        )
+    }
+}

@@ -1,6 +1,10 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// One C/C++ target per Nitro module — the generated Swift bridges import
+// Vani<Module>Cpp for the Dart C API types used by @nitroNativeAsync stubs.
+// dart_api_dl.c is compiled ONCE (in VaniProcessorCpp) to avoid duplicate
+// symbol definitions of the Dart_*_DL function pointers.
 let package = Package(
     name: "nitro_vani",
     platforms: [.macOS(.v10_15)],
@@ -8,27 +12,43 @@ let package = Package(
         .library(name: "nitro-vani", targets: ["nitro_vani"]),
     ],
     dependencies: [
-    .package(name: "FlutterFramework", path: "../FlutterFramework"),
-  ],
-  targets: [
-        // C/C++ bridge — SPM requires Swift and C++ in separate targets.
-        // nitro headers (nitro.h, dart_api_dl.h …) are copied into include/
-        // by `nitrogen link`, so no extra header search path is needed.
+        .package(name: "FlutterFramework", path: "../FlutterFramework"),
+    ],
+    targets: [
         .target(
-            name: "NitroVaniCpp",
-            path: "Sources/NitroVaniCpp",
+            name: "VaniPermissionCpp",
+            path: "Sources/VaniPermissionCpp",
             publicHeadersPath: "include",
             cxxSettings: [
                 .headerSearchPath("include"),
                 .unsafeFlags(["-std=c++17"])
             ]
         ),
-        // Swift implementation + generated bridge.
+        .target(
+            name: "VaniAudioCpp",
+            path: "Sources/VaniAudioCpp",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("include"),
+                .unsafeFlags(["-std=c++17"])
+            ]
+        ),
+        .target(
+            name: "VaniProcessorCpp",
+            path: "Sources/VaniProcessorCpp",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("include"),
+                .unsafeFlags(["-std=c++17"])
+            ]
+        ),
         .target(
             name: "nitro_vani",
             dependencies: [
-              "NitroVaniCpp",
-              .product(name: "FlutterFramework", package: "FlutterFramework"),
+                "VaniPermissionCpp",
+                "VaniAudioCpp",
+                "VaniProcessorCpp",
+                .product(name: "FlutterFramework", package: "FlutterFramework"),
             ],
             path: "Sources/NitroVani"
         ),

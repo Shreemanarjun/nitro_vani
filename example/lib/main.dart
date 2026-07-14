@@ -302,7 +302,6 @@ class _CaptureCard extends StatelessWidget {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () {
-                              print("pause/stop pressed");
                               if (paused) {
                                 ctrl.resumeCapture();
                               } else {
@@ -356,6 +355,31 @@ class _CaptureCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    // Live level meter (RMS + peak from the C++ processor)
+                    Watch((context) {
+                      final rms = ctrl.rmsLevel.value.clamp(0.0, 1.0);
+                      final peak = ctrl.peakLevel.value.clamp(0.0, 1.0);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          LinearProgressIndicator(
+                            value: rms,
+                            minHeight: 6,
+                            backgroundColor: Colors.grey.shade200,
+                            color: rms > 0.7 ? Colors.red : Colors.green,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'RMS ${(rms * 100).toStringAsFixed(0)}%  ·  Peak ${(peak * 100).toStringAsFixed(0)}%',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey,
+                            ),
+                          ),
+                        ],
+                      );
+                    }),
                     if (filePath != null) ...[
                       const SizedBox(height: 4),
                       Row(

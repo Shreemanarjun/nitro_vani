@@ -4,44 +4,52 @@ import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.PluginRegistry
-import nitro.nitro_vani_module.NitroVaniJniBridge
+import nitro.vani_audio_module.VaniAudioJniBridge
+import nitro.vani_permission_module.VaniPermissionJniBridge
 
 class NitroVaniPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermissionsResultListener {
 
-    private var impl: NitroVaniImpl? = null
-
     companion object {
-        init { System.loadLibrary("nitro_vani") }
+        init {
+            System.loadLibrary("vani_permission")
+            System.loadLibrary("vani_audio")
+            // vani_processor is pure C++ — loading triggers its auto-registration.
+            System.loadLibrary("vani_processor")
+        }
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        impl = NitroVaniImpl(binding.applicationContext)
-        NitroVaniJniBridge.register(impl!!)
+        VaniPermissionJniBridge.registerFactory({ VaniPermissionImpl() }, binding.applicationContext)
+        VaniAudioJniBridge.registerFactory({ VaniAudioImpl() }, binding.applicationContext)
     }
 
-    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        impl = null
-    }
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {}
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
-        impl?.activity = binding.activity
+        VaniPermissionJniBridge.onActivityAttached(binding.activity)
+        VaniAudioJniBridge.onActivityAttached(binding.activity)
         binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
-        impl?.activity = null
+        VaniPermissionJniBridge.onActivityDetached()
+        VaniAudioJniBridge.onActivityDetached()
     }
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
-        impl?.activity = binding.activity
+        VaniPermissionJniBridge.onActivityAttached(binding.activity)
+        VaniAudioJniBridge.onActivityAttached(binding.activity)
         binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivity() {
-        impl?.activity = null
+        VaniPermissionJniBridge.onActivityDetached()
+        VaniAudioJniBridge.onActivityDetached()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
-        return impl?.onPermissionResult(requestCode, grantResults) ?: false
-    }
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean = VaniPermissionImpl.dispatchPermissionResult(requestCode, grantResults)
 }

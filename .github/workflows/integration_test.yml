@@ -1,13 +1,18 @@
-name: Integration Tests (Release Mode)
+name: Integration Tests
 
-# Two-phase strategy for verifying release-mode correctness:
-#   1. flutter build --release: Linker confirms all native symbols are exported
-#      (e.g. init_dart_api_dl with NITRO_EXPORT). A missing symbol fails here.
-#   2. flutter test integration_test/: API correctness tests run against the
-#      installed app in profile mode (VM service available, native is AOT).
+# Two-phase strategy per platform:
+#   1. flutter build --release: the linker confirms all NITRO_EXPORT symbols
+#      survive (a missing symbol fails here, not at runtime).
+#   2. Run the functional suite:
+#        - Android: Patrol (native permission-dialog automation + full suite).
+#        - iOS/macOS: flutter test integration_test/ (Patrol's macOS/iOS SPM
+#          packaging is not usable yet — patrol 4.7 macOS package is broken
+#          and the iOS project has no Patrol UI-test runner target).
+#        - Windows/Linux: flutter test integration_test/ with the miniaudio
+#          null backend (NITRO_VANI_NULL_AUDIO=1) — no audio hardware on CI.
 #
-# This approach is required because flutter test/drive do not support --release
-# on non-web targets (the VM service used for test comms is disabled in release).
+# --dart-define=CI=true lets capture tests tolerate a *clean* device-open
+# failure on runners without audio input; state-consistency is still asserted.
 
 on:
   push:
@@ -21,6 +26,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: "3.41.0"
+  PATROL_CLI_VERSION: "4.3.1" # compatible with patrol 4.5.0 (see compat table)
 
 jobs:
   # ── macOS ────────────────────────────────────────────────────────────────────
@@ -51,9 +57,9 @@ jobs:
         run: flutter build macos --release
         working-directory: example
 
-      # Phase 2: integration tests in profile mode (API correctness)
-      - name: Integration tests (macOS — profile)
-        run: flutter test integration_test/ -d macos
+      # Phase 2: functional suite (debug — VM service needed for test comms)
+      - name: Integration tests (macOS)
+        run: flutter test integration_test/desktop_test.dart -d macos --dart-define=CI=true
         working-directory: example
 
   # ── iOS ──────────────────────────────────────────────────────────────────────
@@ -75,7 +81,7 @@ jobs:
         run: flutter pub get
         working-directory: example
 
-      - name: pod install (regenerates Pods_Runner.framework)
+      - name: pod install
         run: pod install
         working-directory: example/ios
 
@@ -84,7 +90,7 @@ jobs:
         run: flutter build ios --release --no-codesign
         working-directory: example
 
-      # Phase 2: integration tests on simulator
+      # Phase 2: functional suite on simulator
       - name: Find and boot iPhone simulator
         id: sim
         run: |
@@ -106,16 +112,18 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           echo "Using simulator: $UDID"
           xcrun simctl boot "$UDID" 2>/dev/null || true
+          # Pre-grant mic so capture paths run for real when the host has input
+          xcrun simctl privacy "$UDID" grant microphone dev.shreeman.nitroVaniExample || true
 
       - name: Integration tests (iOS simulator)
-        run: flutter test integration_test/ -d ${{ steps.sim.outputs.udid }}
+        run: flutter test integration_test/desktop_test.dart -d ${{ steps.sim.outputs.udid }} --dart-define=CI=true
         working-directory: example
 
-  # ── Android ──────────────────────────────────────────────────────────────────
+  # ── Android (Patrol) ─────────────────────────────────────────────────────────
   android:
     name: Android
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -142,13 +150,16 @@ jobs:
         run: flutter pub get
         working-directory: example
 
+      - name: Activate patrol_cli
+        run: dart pub global activate patrol_cli ${{ env.PATROL_CLI_VERSION }}
+
       # Phase 1: release APK build — verifies native JNI symbols are present
       - name: Build release APK
         run: flutter build apk --release
         working-directory: example
 
-      # Phase 2: integration tests on emulator
-      - name: Integration tests (Android emulator)
+      # Phase 2: full Patrol suite (permission dialog automation included)
+      - name: Patrol tests (Android emulator)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 33
@@ -156,7 +167,72 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: |
-            # Grant microphone permission so checkPermission() returns GRANTED
-            adb shell pm grant dev.shreeman.nitro_vani_example android.permission.RECORD_AUDIO || true
             cd example
-            flutter test integration_test/ -d emulator-5554
+            patrol test -t patrol_test/nitro_vani_patrol_test.dart --dart-define=CI=true
+
+  # ── Windows ──────────────────────────────────────────────────────────────────
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: pub get
+        run: flutter pub get
+        working-directory: example
+
+      # Phase 1: release build — verifies MSVC build of all three modules
+      - name: Build release (Windows)
+        run: flutter build windows --release
+        working-directory: example
+
+      # Phase 2: functional suite on the miniaudio null backend
+      - name: Integration tests (Windows)
+        run: flutter test integration_test/desktop_test.dart -d windows --dart-define=CI=true
+        working-directory: example
+        env:
+          NITRO_VANI_NULL_AUDIO: "1"
+
+  # ── Linux ────────────────────────────────────────────────────────────────────
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev ninja-build xvfb
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: pub get
+        run: flutter pub get
+        working-directory: example
+
+      # Phase 1: release build — verifies GCC/Clang build of all three modules
+      - name: Build release (Linux)
+        run: flutter build linux --release
+        working-directory: example
+
+      # Phase 2: functional suite on the miniaudio null backend
+      - name: Integration tests (Linux)
+        run: xvfb-run -a flutter test integration_test/desktop_test.dart -d linux --dart-define=CI=true
+        working-directory: example
+        env:
+          NITRO_VANI_NULL_AUDIO: "1"

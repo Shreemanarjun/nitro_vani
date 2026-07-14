@@ -19,7 +19,9 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../src" "${CMAKE_CURRENT_BINARY_DI
 set(nitro_vani_bundled_libraries
   # Defined in ../src/CMakeLists.txt.
   # This can be changed to accommodate different builds.
-  $<TARGET_FILE:nitro_vani>
+  $<TARGET_FILE:vani_permission>
+  $<TARGET_FILE:vani_audio>
+  $<TARGET_FILE:vani_processor>
   PARENT_SCOPE
 )
 

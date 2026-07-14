@@ -1,6 +1,6 @@
 name: nitro_vani
-description: "A new Flutter FFI plugin project."
-version: 0.0.1
+description: "Cross-platform audio capture, playback and PCM/WAV processing built on Nitro FFI: native capture per platform with a shared C++ processing core."
+version: 0.1.0
 homepage:
 
 environment:
@@ -11,7 +11,6 @@ dependencies:
   flutter:
     sdk: flutter
   nitro: ^0.5.11
-  plugin_platform_interface: ^2.0.2
 
 dev_dependencies:
   flutter_test:
@@ -56,10 +55,8 @@ flutter:
         pluginClass: SwiftNitroVaniPlugin
         ffiPlugin: true
       windows:
-        pluginClass: NitroVaniPlugin
         ffiPlugin: true
       linux:
-        pluginClass: NitroVaniPlugin
         ffiPlugin: true
   # To add assets to your plugin package, add an assets section, like this:
   # assets:

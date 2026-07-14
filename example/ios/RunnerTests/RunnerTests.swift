@@ -1,15 +1,10 @@
 import Flutter
 import UIKit
 import XCTest
-import integration_test
 
-// Wires Flutter integration_test framework into the iOS XCTest runner.
-// `flutter test integration_test/ -d <device>` drives this via the
-// IntegrationTestIosTest plugin.
+// Intentionally minimal — the real suites are Dart-side (integration_test/
+// and patrol_test/). This keeps the RunnerTests bundle compiling; the old
+// IntegrationTestIosTest.setUp() API was removed from integration_test.
 class RunnerTests: XCTestCase {
-  func testRunner() throws {
-    IntegrationTestIosTest.setUp()
-    let app = XCUIApplication()
-    app.launch()
-  }
+  func testRunnerBundleCompiles() throws {}
 }

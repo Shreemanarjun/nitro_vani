@@ -1,139 +1,274 @@
-// Patrol native integration tests for nitro_vani
+// Patrol native integration tests for nitro_vani (Android / iOS / macOS).
 //
 // Run with: patrol test -t patrol_test/nitro_vani_patrol_test.dart
+//
+// Tests drive the plugin API directly (the example UI is a demo, not the
+// product). The only native automation needed is the mic-permission grant.
 
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:patrol/patrol.dart';
 import 'package:nitro_vani/nitro_vani.dart';
+import 'package:patrol/patrol.dart';
 
-void main() {
-  patrolTest('Native bridge symbol loading works', ($) async {
-    final vani = NitroVani.instance;
-    expect(vani, isNotNull);
-  });
-
-  patrolTest('sync add() performs FFI call', ($) async {
-    final vani = NitroVani.instance;
-    final result = vani.add(2.0, 3.0);
-    expect(result, closeTo(5.0, 1e-9));
-  });
-
-  patrolTest('async getGreeting works', ($) async {
-    final vani = NitroVani.instance;
-    final greeting = await vani.getGreeting('Flutter');
-    expect(greeting, contains('Flutter'));
-  });
-
-  patrolTest('grant microphone permission automatically', ($) async {
-    final vani = NitroVani.instance;
-
-    var status = await vani.checkPermission();
-
-    if (status != MicPermissionStatus.granted) {
-      await $.native.grantPermissionWhenInUse();
-      await Future.delayed(const Duration(seconds: 2));
-      status = await vani.checkPermission();
-    }
-
-    expect(status, equals(MicPermissionStatus.granted));
-  });
-
-  patrolTest('rapid start/stop does not crash (race condition test)', ($) async {
-    final vani = NitroVani.instance;
-
-    var status = await vani.checkPermission();
-    if (status != MicPermissionStatus.granted) {
-      await $.native.grantPermissionWhenInUse();
-      await Future.delayed(const Duration(seconds: 2));
-    }
-
-    for (int i = 0; i < 10; i++) {
-      try {
-        await vani.startCapture(16000);
-        await Future.delayed(const Duration(milliseconds: 50));
-      } catch (_) {}
-      vani.stopCapture();
-      await Future.delayed(const Duration(milliseconds: 50));
-    }
-
-    expect(vani.isCapturing, isFalse);
-  });
-
-  patrolTest('stream subscription does not crash', ($) async {
-    final vani = NitroVani.instance;
-
-    var status = await vani.checkPermission();
-    if (status != MicPermissionStatus.granted) {
-      await $.native.grantPermissionWhenInUse();
-      await Future.delayed(const Duration(seconds: 2));
-    }
-
-    final sub = vani.pcmStream.listen((_) {});
-    await Future.delayed(const Duration(milliseconds: 100));
-    await sub.cancel();
-
-    expect(true, isTrue);
-  });
-
-  patrolTest('replay with test file does not crash', ($) async {
-    final vani = NitroVani.instance;
-
-    final testWav = '/tmp/test_${DateTime.now().millisecondsSinceEpoch}.wav';
-    await _createTestWavFile(testWav);
-
-    try {
-      await vani.startReplay(testWav);
-      await Future.delayed(const Duration(milliseconds: 100));
-      vani.stopReplay();
-      expect(vani.isReplaying, isFalse);
-    } finally {
-      try {
-        Process.runSync('rm', ['-f', testWav]);
-      } catch (_) {}
-    }
-  });
+/// Builds [ms] milliseconds of a 440 Hz sine at [amplitude] (0.0–1.0),
+/// 16-bit mono PCM at [sampleRate].
+Uint8List sinePcm({
+  int sampleRate = 16000,
+  int ms = 500,
+  double amplitude = 0.5,
+  double frequency = 440,
+}) {
+  final sampleCount = sampleRate * ms ~/ 1000;
+  final data = Int16List(sampleCount);
+  for (var i = 0; i < sampleCount; i++) {
+    data[i] =
+        (amplitude * 32767 * math.sin(2 * math.pi * frequency * i / sampleRate))
+            .round();
+  }
+  return data.buffer.asUint8List();
 }
 
-Future<void> _createTestWavFile(String path) async {
-  const sampleRate = 16000;
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const durationMs = 100;
-  final numSamples = sampleRate * durationMs ~/ 1000;
-  final dataSize = numSamples * numChannels * bitsPerSample ~/ 8;
-  final fileSize = 36 + dataSize;
+String tmpPath(String name) =>
+    '${Directory.systemTemp.path}/nitro_vani_test_$name';
 
-  final header = List<int>.filled(44, 0);
-  header[0] = 0x52; header[1] = 0x49; header[2] = 0x46; header[3] = 0x46;
-  header[4] = fileSize & 0xFF;
-  header[5] = (fileSize >> 8) & 0xFF;
-  header[6] = (fileSize >> 16) & 0xFF;
-  header[7] = (fileSize >> 24) & 0xFF;
-  header[8] = 0x57; header[9] = 0x41; header[10] = 0x56; header[11] = 0x45;
-  header[12] = 0x66; header[13] = 0x6D; header[14] = 0x74; header[15] = 0x20;
-  header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0;
-  header[20] = 1; header[21] = 0;
-  header[22] = numChannels; header[23] = 0;
-  header[24] = sampleRate & 0xFF;
-  header[25] = (sampleRate >> 8) & 0xFF;
-  header[26] = (sampleRate >> 16) & 0xFF;
-  header[27] = (sampleRate >> 24) & 0xFF;
-  final byteRate = sampleRate * numChannels * bitsPerSample ~/ 8;
-  header[28] = byteRate & 0xFF;
-  header[29] = (byteRate >> 8) & 0xFF;
-  header[30] = (byteRate >> 16) & 0xFF;
-  header[31] = (byteRate >> 24) & 0xFF;
-  final blockAlign = numChannels * bitsPerSample ~/ 8;
-  header[32] = blockAlign; header[33] = 0;
-  header[34] = bitsPerSample; header[35] = 0;
-  header[36] = 0x64; header[37] = 0x61; header[38] = 0x74; header[39] = 0x61;
-  header[40] = dataSize & 0xFF;
-  header[41] = (dataSize >> 8) & 0xFF;
-  header[42] = (dataSize >> 16) & 0xFF;
-  header[43] = (dataSize >> 24) & 0xFF;
+/// CI runners may have no audio input device (iOS simulators on GitHub
+/// macOS runners). With --dart-define=CI=true, capture tests tolerate a
+/// clean device-open failure; locally they hard-assert real capture.
+const bool isCi = bool.fromEnvironment('CI');
 
-  final file = File(path);
-  final audioData = List<int>.filled(dataSize, 0);
-  await file.writeAsBytes([...header, ...audioData]);
+void main() {
+  final vani = NitroVani.instance;
+
+  /// Starts capture, returning false when CI tolerates a device-open failure.
+  Future<bool> startCaptureOrSkip(int sampleRate) async {
+    try {
+      await vani.audio.startCapture(sampleRate);
+      return true;
+    } catch (_) {
+      if (!isCi) rethrow;
+      expect(vani.audio.isCapturing, isFalse,
+          reason: 'a failed startCapture must leave state consistent');
+      return false;
+    }
+  }
+
+  /// Ensures the mic permission is granted: triggers the OS prompt via the
+  /// plugin API (not awaited — it blocks until the user acts) and lets
+  /// Patrol's native automation tap "Allow". No-op when already granted
+  /// (e.g. CI pre-grants via `adb shell pm grant`).
+  Future<MicPermissionStatus> ensureMicGranted(PatrolIntegrationTester $) async {
+    var status = await vani.permission.checkPermission();
+    if (status == MicPermissionStatus.granted) return status;
+
+    final request = vani.permission.requestPermission();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    try {
+      await $.platformAutomator.mobile.grantPermissionWhenInUse();
+    } catch (_) {
+      // No dialog appeared (auto-granted or unsupported platform).
+    }
+    return request.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => vani.permission.checkPermission(),
+    );
+  }
+
+  patrolTest('all three module bridges load', ($) async {
+    expect(VaniPermission.instance, isNotNull);
+    expect(VaniAudio.instance, isNotNull);
+    expect(VaniProcessor.instance, isNotNull);
+    // Sync getters prove each dylib's C ABI is wired.
+    expect(VaniAudio.instance.isCapturing, isFalse);
+    expect(VaniAudio.instance.isReplaying, isFalse);
+    expect(VaniPermission.instance.currentPermissionStatus,
+        isA<MicPermissionStatus>());
+  });
+
+  patrolTest('grant microphone permission', ($) async {
+    final status = await ensureMicGranted($);
+    expect(status, MicPermissionStatus.granted);
+    // The sync snapshot must agree with the async check.
+    expect(
+      vani.permission.currentPermissionStatus,
+      MicPermissionStatus.granted,
+    );
+  });
+
+  patrolTest('capture delivers PCM chunks and stops cleanly', ($) async {
+    await ensureMicGranted($);
+    final chunks = <PcmChunk>[];
+    final sub = vani.audio.pcmStream.listen(chunks.add);
+
+    if (!await startCaptureOrSkip(16000)) {
+      await sub.cancel();
+      return;
+    }
+    expect(vani.audio.isCapturing, isTrue);
+    await Future<void>.delayed(const Duration(seconds: 3));
+    await vani.audio.stopCapture();
+    await sub.cancel();
+
+    expect(vani.audio.isCapturing, isFalse);
+    expect(chunks.length, greaterThanOrEqualTo(3),
+        reason: 'expected a steady chunk cadence over 3 s');
+    for (final chunk in chunks.take(3)) {
+      expect(chunk.sampleRate, 16000);
+      expect(chunk.pcmData, isNotEmpty);
+    }
+  });
+
+  patrolTest('rapid start-stop does not crash or hang', ($) async {
+    await ensureMicGranted($);
+    for (var i = 0; i < 10; i++) {
+      if (!await startCaptureOrSkip(16000)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await vani.audio.stopCapture();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(vani.audio.isCapturing, isFalse);
+  });
+
+  patrolTest('pause halts chunk emission, resume restarts it', ($) async {
+    await ensureMicGranted($);
+    var count = 0;
+    final sub = vani.audio.pcmStream.listen((_) => count++);
+
+    if (!await startCaptureOrSkip(16000)) {
+      await sub.cancel();
+      return;
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(count, greaterThan(0));
+
+    vani.audio.pauseCapture();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final pausedCount = count;
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(count - pausedCount, lessThanOrEqualTo(1),
+        reason: 'chunk counter must stall while paused');
+
+    vani.audio.resumeCapture();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(count, greaterThan(pausedCount),
+        reason: 'chunks must resume after resumeCapture');
+
+    await vani.audio.stopCapture();
+    await sub.cancel();
+  });
+
+  patrolTest('facade records a valid WAV end-to-end', ($) async {
+    await ensureMicGranted($);
+    final path = tmpPath('recording.wav');
+    final RecordingSession session;
+    try {
+      session = await vani.startRecording(sampleRate: 16000, outputFile: path);
+    } catch (_) {
+      if (!isCi) rethrow;
+      // startRecording aborts the WAV writer on failure — no partial file.
+      expect(File(path).existsSync(), isFalse);
+      return;
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    final bytesWritten = await session.stop();
+
+    expect(bytesWritten, greaterThan(0));
+    final info = vani.processor.wavInfo(path);
+    expect(info.sampleRate, 16000);
+    expect(info.channels, 1);
+    expect(info.bitsPerSample, 16);
+    expect(info.dataBytes, bytesWritten);
+    expect(info.durationMs, greaterThan(0));
+    File(path).deleteSync();
+  });
+
+  patrolTest('processor WAV writer-reader round-trips exactly', ($) async {
+    final pcm = sinePcm(amplitude: 0.5);
+    final path = tmpPath('roundtrip.wav');
+
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, pcm);
+    final bytes = await vani.processor.wavWriterFinalize(handle);
+    expect(bytes, pcm.length);
+
+    final info = vani.processor.wavInfo(path);
+    expect(info.sampleRate, 16000);
+    expect(info.dataBytes, pcm.length);
+
+    final readBack = vani.processor.wavReadPcm(path);
+    expect(readBack, equals(pcm));
+    File(path).deleteSync();
+  });
+
+  patrolTest('computeLevels matches the analytic sine oracle', ($) async {
+    final sine = sinePcm(amplitude: 0.5);
+    final levels = vani.processor.computeLevels(sine);
+    expect(levels.peak, closeTo(0.5, 0.02));
+    // RMS of a sine = amplitude / sqrt(2).
+    expect(levels.rms, closeTo(0.5 / math.sqrt2, 0.02));
+
+    final silence = Uint8List(3200);
+    final silent = vani.processor.computeLevels(silence);
+    expect(silent.rms, 0.0);
+    expect(silent.peak, 0.0);
+
+    final garbage = tmpPath('garbage.bin');
+    File(garbage).writeAsBytesSync(List.filled(64, 42));
+    expect(() => vani.processor.wavInfo(garbage), throwsA(anything));
+    File(garbage).deleteSync();
+  });
+
+  patrolTest('resamplePcm16 halves and preserves sample counts', ($) async {
+    final pcm = sinePcm(ms: 200);
+    final inSamples = pcm.length ~/ 2;
+
+    final half = vani.processor.resamplePcm16(pcm, 16000, 8000);
+    expect((half.length ~/ 2 - inSamples ~/ 2).abs(), lessThanOrEqualTo(1));
+
+    final same = vani.processor.resamplePcm16(pcm, 16000, 16000);
+    expect(same, equals(pcm));
+  });
+
+  patrolTest('replay plays a processor-written WAV', ($) async {
+    final path = tmpPath('replay.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 800));
+    await vani.processor.wavWriterFinalize(handle);
+
+    final chunks = <PcmChunk>[];
+    final sub = vani.audio.replayStream.listen(chunks.add);
+
+    try {
+      await vani.audio.startReplay(path);
+    } catch (e) {
+      // Headless CI machines may lack an output device; a clean error with
+      // consistent state is acceptable — a crash or hang is not.
+      expect(vani.audio.isReplaying, isFalse);
+      await sub.cancel();
+      File(path).deleteSync();
+      return;
+    }
+
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await vani.audio.stopReplay();
+    await sub.cancel();
+
+    expect(vani.audio.isReplaying, isFalse);
+    expect(chunks, isNotEmpty,
+        reason: 'replayStream must emit decoded chunks during playback');
+    File(path).deleteSync();
+  });
+
+  patrolTest('mid-capture stream unsubscribe is safe', ($) async {
+    await ensureMicGranted($);
+    if (!await startCaptureOrSkip(16000)) return;
+    final sub = vani.audio.pcmStream.listen((_) {});
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await sub.cancel();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await vani.audio.stopCapture();
+    expect(vani.audio.isCapturing, isFalse);
+  });
 }

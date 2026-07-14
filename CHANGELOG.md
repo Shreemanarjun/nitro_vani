@@ -1,3 +1,65 @@
+# Changelog
+
+## 0.1.0
+
+Production-grade multi-module rewrite. **Breaking** — the single `NitroVani`
+spec is replaced by three Nitro modules plus a hand-written facade.
+
+### Architecture
+
+* Split into three Nitro specs, auto-discovered by `nitrogen generate` /
+  `nitrogen link`:
+  * **`VaniPermission`** — mic permission (Kotlin / Swift / C++ desktop).
+  * **`VaniAudio`** — capture + replay device I/O (Kotlin `AudioRecord`/
+    `AudioTrack`, Swift `AVAudioEngine`, miniaudio on Windows/Linux).
+  * **`VaniProcessor`** — pure PCM/WAV math in ONE shared C++ implementation
+    on every platform (streaming WAV writer, WAV reader, RMS/peak levels,
+    linear resampler).
+* `NitroVani` is now a plain-Dart facade (`permission` / `audio` /
+  `processor`, `ensurePermission()`, `startRecording()` →
+  `RecordingSession`); the three spec singletons are also exported.
+* All async methods use `@nitroNativeAsync` (zero Dart-isolate hop; native
+  posts results via `Dart_PostCObject_DL`). `stopCapture`/`startReplay`/
+  `stopReplay` are now awaited — "stopped means stopped".
+* WAV files are written exclusively by the shared C++ writer; the facade
+  pipes `pcmStream` into it. Native capture code no longer touches files.
+
+### Platforms
+
+* **Windows/Linux**: first real implementation — vendored miniaudio
+  (WASAPI / PulseAudio / ALSA) with a null-backend fallback for machines
+  without audio devices (`NITRO_VANI_NULL_AUDIO=1`).
+* **Android**: removed debug artifacts (emulator sine-tone synth, hidden 4×
+  gain), condition-based pause (no busy-wait), `deniedForever` mapping,
+  session-guarded replay, `AudioTrack.Builder`.
+* **iOS/macOS**: one unified impl for both platforms; capture now really
+  converts to the requested sample rate via `AVAudioConverter` (chunks were
+  previously mislabeled at hardware rate); replay uses a scheduleBuffer pump
+  that emits `replayStream` chunks in lockstep with playback; bounded chunk
+  buffer pool (fixes a per-chunk leak); per-module SPM targets
+  (`VaniPermissionCpp`/`VaniAudioCpp`/`VaniProcessorCpp`).
+* macOS example gained the `com.apple.security.device.audio-input`
+  entitlement (mic capture under the sandbox).
+
+### Testing / CI
+
+* Patrol suite (11 tests) covering permission-dialog automation, capture,
+  rapid start/stop races, pause/resume, facade record→WAV→verify, processor
+  math against analytic oracles, resampling, replay, and stream teardown —
+  green on Android emulator; the same suite as plain `integration_test` is
+  green on macOS and the iOS simulator.
+* Android test orchestrator enabled (required by Patrol's
+  one-test-per-app-instance model).
+* CI rewritten: Android runs Patrol; iOS/macOS run the integration suite
+  (release-build linker check first); new Windows and Linux jobs run against
+  the miniaudio null backend.
+
+### Removed
+
+* `add()`/`getGreeting()` template methods, ffigen leftovers
+  (`ffigen.yaml`, generated bindings), `plugin_platform_interface`
+  dependency, stale template `README`.
+
 ## 0.0.1
 
-* TODO: Describe initial release.
+* Initial single-module prototype (capture, replay, permissions).

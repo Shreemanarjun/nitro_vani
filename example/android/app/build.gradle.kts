@@ -29,6 +29,13 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         testInstrumentationRunner = "pl.leancode.patrol.PatrolJUnitRunner"
+        // Patrol runs exactly one Dart test per app instance — the orchestrator
+        // restarts the app (and clears its data) between parameterized tests.
+        testInstrumentationRunnerArguments["clearPackageData"] = "true"
+    }
+
+    testOptions {
+        execution = "ANDROIDX_TEST_ORCHESTRATOR"
     }
 
     buildTypes {
@@ -50,4 +57,5 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
     androidTestImplementation("androidx.test:rules:1.2.0")
     androidTestImplementation("junit:junit:4.13.2")
+    androidTestUtil("androidx.test:orchestrator:1.4.2")
 }
