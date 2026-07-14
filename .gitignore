@@ -31,3 +31,12 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 /build/
 /coverage/
+
+# whisper.cpp is vendored on demand by scripts/fetch_whisper.sh (opt-in STT)
+src/third_party/whisper/
+*.gguf
+ggml-*.bin
+example/assets/models/*.bin
+ios/Frameworks/libwhisper_ios_sim.a
+ios/Frameworks/libwhisper_ios_dev.a
+ios/whisper_include/

@@ -7,10 +7,10 @@ Transcription module, streaming API, and recorder trust polish.
 ### VaniSpeech (new module — shared C++, all platforms)
 
 On-device transcription with an explicit model lifecycle. The recognition
-engine is **swappable**: this build ships real VAD-based utterance
-segmentation with accurate per-segment timing and confidence; the recognized
-text is a documented placeholder and a whisper.cpp (GGML) backend plugs in at
-`transcribeSamples()` in `src/HybridVaniSpeech.cpp` (see the header there).
+engine is **swappable**: by default it runs VAD-based utterance segmentation
+with accurate per-segment timing and confidence (placeholder text); building
+with `-DVANI_WITH_WHISPER=ON` swaps in a real whisper.cpp backend (see the
+opt-in section below). The Dart API is identical either way.
 
 * Lifecycle: `loadModel(path)` / `isModelLoaded` / `unloadModel()`.
 * One-shot: `transcribeFile(path, language)`, `transcribePcm(pcm, rate, language)`
@@ -38,6 +38,29 @@ text is a documented placeholder and a whisper.cpp (GGML) backend plugs in at
   ~1 s pre-roll queue (late `.dataPlayedBack` callbacks were draining the
   queue → per-second dropouts), position comes from the player's sample clock,
   and the time-pitch unit is bypassed at 1×.
+
+### Real speech-to-text (whisper.cpp, opt-in)
+
+* `VaniSpeech` now has a real whisper.cpp backend behind `-DVANI_WITH_WHISPER=ON`
+  (vendored via `scripts/fetch_whisper.sh`; off by default so the plugin stays
+  light and tests stay engine-free — a missing vendor dir falls back to the
+  reference engine with a warning). `loadModel` loads GGML/GGUF weights,
+  `transcribeSamples()` runs `whisper_full` and returns real words.
+* **Verified end-to-end on Android AND iOS** (and macOS via a standalone
+  harness): guarded tests transcribe `say`-generated speech through the real
+  whisper build and assert the recognized words. Android links whisper via the
+  NDK CMake (`libvani_speech.so`, ~11 MB, 808 symbols); **iOS links a vendored
+  `whisper.xcframework` (device + simulator) through the SPM `VaniSpeechCpp`
+  binary target** — real STT confirmed running on the iOS simulator.
+* `scripts/build_whisper_ios_sim.sh` builds the iOS xcframework (device + sim
+  slices) from the vendored sources.
+* Example: Android build pre-enables whisper (`vani.whisper=true`); a
+  "Use Whisper tiny (~31 MB)" action downloads `ggml-tiny.en-q5_1` and loads it.
+  Startup now prefers a cached whisper model, falling back to the bundled
+  reference; the same transcribeFile/transcribeStream APIs then yield real text.
+* Speech tests are engine-agnostic: they run full assertions on the reference
+  engine and skip gracefully on a whisper build (which rejects the synthetic
+  test model).
 
 ### Example
 

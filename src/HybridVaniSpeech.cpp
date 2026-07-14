@@ -21,6 +21,15 @@
 
 #include "dart_api_dl.h"
 
+// Real speech-to-text backend (opt-in). Build the vani_speech target with
+// -DVANI_WITH_WHISPER=ON (see src/CMakeLists.txt) to link whisper.cpp and
+// define VANI_WHISPER — then loadModel() loads a GGML/GGUF whisper model and
+// transcribeSamples() returns real recognized text. Without it, the reference
+// VAD segmenter runs (placeholder text).
+#ifdef VANI_WHISPER
+#include "whisper.h"
+#endif
+
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -211,12 +220,69 @@ std::vector<Utterance> segment(const int16_t* samples, size_t count,
 }
 
 // ── The swappable recognition seam ───────────────────────────────────────────
-// Given one utterance's PCM, return recognized text. The reference build
-// returns a placeholder; a whisper.cpp backend runs inference here.
+
+#ifdef VANI_WHISPER
+// Whisper context, owned by loadModel/unloadModel; guarded by g_whisperMutex.
+static std::mutex g_whisperMutex;
+static whisper_context* g_whisperCtx = nullptr;
+
+// Runs whisper on one utterance's PCM (int16 mono @ sampleRate). Whisper needs
+// 16 kHz float32, so we resample + convert, then join its output segments.
+std::string transcribeSamples(const int16_t* samples, size_t count,
+                              int sampleRate, const std::string& language) {
+    std::lock_guard<std::mutex> lock(g_whisperMutex);
+    if (!g_whisperCtx || count == 0 || sampleRate <= 0) return "";
+
+    std::vector<float> pcm;
+    if (sampleRate == 16000) {
+        pcm.resize(count);
+        for (size_t i = 0; i < count; i++) pcm[i] = samples[i] / 32768.0f;
+    } else {
+        const size_t out = (size_t)((uint64_t)count * 16000 / sampleRate);
+        pcm.resize(out);
+        const double step = (double)sampleRate / 16000.0;
+        for (size_t i = 0; i < out; i++) {
+            const double pos = i * step;
+            const size_t i0 = (size_t)pos;
+            const size_t i1 = i0 + 1 < count ? i0 + 1 : count - 1;
+            const double f = pos - i0;
+            pcm[i] = (float)(((double)samples[i0] +
+                              ((double)samples[i1] - samples[i0]) * f) / 32768.0);
+        }
+    }
+
+    whisper_full_params p =
+        whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    p.print_progress = false;
+    p.print_realtime = false;
+    p.print_timestamps = false;
+    p.no_timestamps = true; // per-utterance text; VAD supplies the timing
+    p.single_segment = true;
+    p.translate = false;
+    if (!language.empty() && language != "auto") {
+        p.language = language.c_str();
+    }
+    if (whisper_full(g_whisperCtx, p, pcm.data(), (int)pcm.size()) != 0) {
+        return "";
+    }
+    std::string text;
+    const int n = whisper_full_n_segments(g_whisperCtx);
+    for (int i = 0; i < n; i++) {
+        const char* seg = whisper_full_get_segment_text(g_whisperCtx, i);
+        if (seg) text += seg;
+    }
+    // Trim leading space whisper prepends.
+    size_t start = text.find_first_not_of(' ');
+    return start == std::string::npos ? "" : text.substr(start);
+}
+#else
+// Reference build: real VAD timing, placeholder text. Replace by building with
+// VANI_WITH_WHISPER (see this file's header).
 std::string transcribeSamples(const int16_t* /*samples*/, size_t /*count*/,
                               int /*sampleRate*/, const std::string& /*language*/) {
     return "[speech]";
 }
+#endif
 
 TranscriptSegment toSegment(const Utterance& u, const int16_t* samples,
                             size_t count, int sampleRate,
@@ -262,8 +328,6 @@ public:
     void loadModel(const std::string& modelPath, NitroError* _nitro_err,
                    int64_t dartPort) override {
         std::thread([this, modelPath, _nitro_err, dartPort] {
-            // Reference engine: validate the file exists and is non-empty
-            // (a whisper backend would load GGML weights here).
             FILE* fp = std::fopen(modelPath.c_str(), "rb");
             if (!fp) {
                 fillError(_nitro_err, "IOError",
@@ -280,6 +344,23 @@ public:
                 postNull(dartPort);
                 return;
             }
+#ifdef VANI_WHISPER
+            // Real backend: load the whisper GGML/GGUF weights.
+            whisper_context_params cparams = whisper_context_default_params();
+            whisper_context* ctx =
+                whisper_init_from_file_with_params(modelPath.c_str(), cparams);
+            if (!ctx) {
+                fillError(_nitro_err, "ModelError",
+                          "whisper failed to load model: " + modelPath);
+                postNull(dartPort);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_whisperMutex);
+                if (g_whisperCtx) whisper_free(g_whisperCtx);
+                g_whisperCtx = ctx;
+            }
+#endif
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 _modelPath = modelPath;
@@ -295,6 +376,13 @@ public:
         std::lock_guard<std::mutex> lock(_mutex);
         _modelLoaded.store(false);
         _modelPath.clear();
+#ifdef VANI_WHISPER
+        std::lock_guard<std::mutex> wlock(g_whisperMutex);
+        if (g_whisperCtx) {
+            whisper_free(g_whisperCtx);
+            g_whisperCtx = nullptr;
+        }
+#endif
     }
 
     // ── One-shot transcription ──

@@ -57,6 +57,16 @@ class VaniController {
   // --- Transcription ---
   final modelLoaded = signal(false);
 
+  /// Which model is active: the bundled reference segmenter or whisper tiny.
+  final modelKind = signal('Reference (bundled)');
+
+  /// Model download progress (0.0–1.0), or null when not downloading.
+  final modelDownloadProgress = signal<double?>(null);
+
+  /// Whisper tiny.en, quantized (~31 MB) — real on-device speech-to-text.
+  static const _whisperModelUrl =
+      'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin';
+
   /// Live transcript text accumulated during recording (from transcribeStream).
   final liveTranscript = signal('');
 
@@ -160,23 +170,75 @@ class VaniController {
       }
     });
     await loadInputDevices();
-    await _loadBundledModel();
+    await _loadInitialModel();
     _recordingsDir = await _getRecordingsDir();
     await refreshRecordings();
   }
 
-  /// Copies the bundled reference model out of assets and loads it, so live
-  /// transcription works out of the box.
-  Future<void> _loadBundledModel() async {
+  /// Picks the best available model at startup:
+  ///  1. a previously-downloaded whisper model (real words on a whisper build);
+  ///  2. otherwise the bundled reference segmenter.
+  /// On a whisper-enabled native build the reference placeholder is not a valid
+  /// whisper model, so `loadModel` fails there — that's expected, and the UI
+  /// then guides the user to "Use Whisper tiny" to fetch a real model.
+  Future<void> _loadInitialModel() async {
+    final dir = await getApplicationSupportDirectory();
+    final whisper = File('${dir.path}/ggml-tiny.en-q5_1.bin');
+    if (whisper.existsSync() && whisper.lengthSync() > 1000000) {
+      try {
+        modelLoaded.value = await _vani.speech.loadModel(whisper.path);
+        modelKind.value = 'Whisper tiny.en';
+        return;
+      } catch (_) {
+        // fall through to the bundled reference
+      }
+    }
     try {
       final bytes = await rootBundle.load('assets/models/vani_reference.model');
-      final dir = await getApplicationSupportDirectory();
       final file = File('${dir.path}/vani_reference.model');
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
       modelLoaded.value = await _vani.speech.loadModel(file.path);
-    } catch (e) {
-      error.value = 'Model load failed: $e';
+      modelKind.value = 'Reference (bundled)';
+    } catch (_) {
+      // A whisper-enabled build rejects the placeholder — not an error;
+      // prompt the user to download a real model instead.
       modelLoaded.value = false;
+      modelKind.value = 'None — tap "Use Whisper tiny"';
+    }
+  }
+
+  /// Downloads whisper tiny.en (once) and loads it for real speech-to-text.
+  /// Note: real recognized text also requires the native library to be built
+  /// with `-DVANI_WITH_WHISPER=ON` (see README); otherwise the reference
+  /// segmenter runs regardless of which model file is loaded.
+  Future<void> downloadAndUseWhisper() async {
+    if (modelDownloadProgress.value != null) return;
+    error.value = null;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final file = File('${dir.path}/ggml-tiny.en-q5_1.bin');
+      if (!file.existsSync() || file.lengthSync() < 1000000) {
+        modelDownloadProgress.value = 0;
+        final client = HttpClient();
+        final request = await client.getUrl(Uri.parse(_whisperModelUrl));
+        final response = await request.close();
+        final total = response.contentLength;
+        final sink = file.openWrite();
+        var received = 0;
+        await for (final chunk in response) {
+          received += chunk.length;
+          sink.add(chunk);
+          if (total > 0) modelDownloadProgress.value = received / total;
+        }
+        await sink.close();
+        client.close();
+      }
+      modelDownloadProgress.value = null;
+      modelLoaded.value = await _vani.speech.loadModel(file.path);
+      modelKind.value = 'Whisper tiny.en';
+    } catch (e) {
+      error.value = 'Whisper model download failed: $e';
+      modelDownloadProgress.value = null;
     }
   }
 
@@ -610,6 +672,8 @@ class VaniController {
     replayDurationMs.dispose();
     recordings.dispose();
     modelLoaded.dispose();
+    modelKind.dispose();
+    modelDownloadProgress.dispose();
     liveTranscript.dispose();
     transcribeWhileRecording.dispose();
     replaySpeed.dispose();

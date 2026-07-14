@@ -15,6 +15,18 @@ android {
         cmake { path = "../src/CMakeLists.txt" }
     }
 
+    defaultConfig {
+        // Real speech-to-text via whisper.cpp is opt-in. Enable it with
+        //   -Pvani.whisper=true   (or vani.whisper=true in gradle.properties)
+        // after vendoring whisper: run scripts/fetch_whisper.sh once. Off by
+        // default so consumers aren't forced to build whisper for the NDK.
+        if (project.findProperty("vani.whisper") == "true") {
+            externalNativeBuild {
+                cmake { arguments "-DVANI_WITH_WHISPER=ON" }
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

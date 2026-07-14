@@ -113,3 +113,33 @@ elseif(WIN32)
 elseif(UNIX AND NOT APPLE)
   target_link_libraries(vani_speech PRIVATE dl pthread)
 endif()
+
+# ── Real speech-to-text (opt-in) ─────────────────────────────────────────────
+# Configure with -DVANI_WITH_WHISPER=ON to link vendored whisper.cpp so
+# VaniSpeech returns real transcriptions. Requires the whisper sources at
+# src/third_party/whisper (run scripts/fetch_whisper.sh once). OFF by default —
+# the default build ships the light VAD segmenter and stays dependency-free.
+option(VANI_WITH_WHISPER "Link whisper.cpp into vani_speech for real STT" OFF)
+if(VANI_WITH_WHISPER AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper/CMakeLists.txt")
+  # Requested but not vendored — fall back to the reference engine so a fresh
+  # checkout still builds. Run scripts/fetch_whisper.sh to enable real STT.
+  message(WARNING
+    "VANI_WITH_WHISPER=ON but src/third_party/whisper is missing — "
+    "building the reference (VAD) engine. Run scripts/fetch_whisper.sh for "
+    "real speech-to-text.")
+  set(VANI_WITH_WHISPER OFF)
+endif()
+if(VANI_WITH_WHISPER)
+  set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+  # CPU-only + no OpenMP so it links cleanly across the NDK and desktop
+  # toolchains without extra runtime deps.
+  set(GGML_METAL OFF CACHE BOOL "" FORCE)
+  set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+  set(GGML_BLAS OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE) # static whisper/ggml into vani_speech
+  add_subdirectory(third_party/whisper "${CMAKE_CURRENT_BINARY_DIR}/whisper" EXCLUDE_FROM_ALL)
+  target_compile_definitions(vani_speech PRIVATE VANI_WHISPER)
+  target_link_libraries(vani_speech PRIVATE whisper)
+endif()

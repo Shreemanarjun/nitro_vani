@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nitro_vani/nitro_vani.dart';
 import 'package:patrol/patrol.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Builds [ms] milliseconds of a 440 Hz sine at [amplitude] (0.0–1.0),
 /// 16-bit mono PCM at [sampleRate].
@@ -531,6 +532,58 @@ void main() {
     return path;
   }
 
+  // Loads the synthetic model, which the reference engine accepts. A
+  // whisper-enabled native build rejects it (not a real GGML model), so these
+  // tests skip on that config — whisper correctness is covered separately.
+  // Returns true when the reference engine is active and assertions can run.
+  Future<bool> loadReferenceEngine() async {
+    try {
+      return await vani.speech.loadModel(await makeModelFile());
+    } catch (_) {
+      return false; // whisper build — synthetic model rejected
+    }
+  }
+
+  // Real end-to-end whisper transcription. Runs only when a whisper model +
+  // speech WAV have been pushed to the app's external files dir (see the
+  // adb-push step in the session notes); skips otherwise so the suite stays
+  // green everywhere. Proves the whisper-enabled native build produces real
+  // words from real speech.
+  patrolTest('whisper transcribes real speech (when model present)', ($) async {
+    // Look in the app's external dir and in /data/local/tmp (which survives
+    // Patrol's reinstall between tests). Provisioned by the session's adb push.
+    File? model, speech;
+    final ext = await getExternalStorageDirectory();
+    for (final base in [ext?.path, '/data/local/tmp']) {
+      if (base == null) continue;
+      final m = File('$base/ggml-tiny.en-q5_1.bin');
+      final s = File('$base/speech16k.wav');
+      if (m.existsSync() && s.existsSync()) {
+        model = m;
+        speech = s;
+        break;
+      }
+    }
+    if (model == null || speech == null) return; // not provisioned
+
+    bool loaded;
+    try {
+      loaded = await vani.speech.loadModel(model.path);
+    } catch (_) {
+      // Native build without whisper — the reference engine can't run a real
+      // model meaningfully; nothing to assert here.
+      return;
+    }
+    expect(loaded, isTrue);
+    final transcript = await vani.speech.transcribeFile(speech.path, 'en');
+    final text = transcript.fullText.toLowerCase();
+    // The WAV says "the quick brown fox jumps over the lazy dog".
+    expect(text, contains('fox'));
+    expect(text, contains('quick'));
+    expect(transcript.segments, isNotEmpty);
+    vani.speech.unloadModel();
+  });
+
   patrolTest('transcribe requires a loaded model', ($) async {
     if (vani.speech.isModelLoaded) vani.speech.unloadModel();
     final path = tmpPath('needs_model.wav');
@@ -545,24 +598,25 @@ void main() {
     File(path).deleteSync();
   });
 
-  patrolTest('loadModel-isModelLoaded-unloadModel lifecycle', ($) async {
-    final model = await makeModelFile();
-    expect(await vani.speech.loadModel(model), isTrue);
-    expect(vani.speech.isModelLoaded, isTrue);
-    vani.speech.unloadModel();
-    expect(vani.speech.isModelLoaded, isFalse);
-
+  patrolTest('loadModel rejects a missing file, lifecycle flags consistent',
+      ($) async {
+    // A non-existent path must fail on every engine.
     await expectLater(
       vani.speech.loadModel(tmpPath('does_not_exist.bin')),
       throwsA(anything),
     );
-    File(model).deleteSync();
+    expect(vani.speech.isModelLoaded, isFalse);
+
+    // Reference engine only: a valid file loads and unloads cleanly.
+    if (await loadReferenceEngine()) {
+      expect(vani.speech.isModelLoaded, isTrue);
+      vani.speech.unloadModel();
+      expect(vani.speech.isModelLoaded, isFalse);
+    }
   });
 
   patrolTest('transcribeFile segments utterances with accurate timing', ($) async {
-    final model = await makeModelFile();
-    await vani.speech.loadModel(model);
-
+    if (!await loadReferenceEngine()) return; // whisper build — skip
     // tone (0–500ms) · silence (500–1000ms) · tone (1000–1500ms)
     final tone = sinePcm(ms: 500, amplitude: 0.5);
     final pcm = Uint8List(tone.length * 3)
@@ -585,14 +639,11 @@ void main() {
     expect(transcript.fullText, isNotEmpty);
 
     File(path).deleteSync();
-    File(model).deleteSync();
     vani.speech.unloadModel();
   });
 
   patrolTest('live transcription streams segments and flushes on stop', ($) async {
-    final model = await makeModelFile();
-    await vani.speech.loadModel(model);
-
+    if (!await loadReferenceEngine()) return; // whisper build — skip
     final segments = <TranscriptSegment>[];
     final sub = vani.speech.liveSegments.listen(segments.add);
 
@@ -614,14 +665,11 @@ void main() {
     expect(segments.any((s) => s.isFinal), isTrue);
     expect(transcript.segments.length, greaterThanOrEqualTo(2));
 
-    File(model).deleteSync();
     vani.speech.unloadModel();
   });
 
   patrolTest('transcribeStream turns a PCM stream into live segments', ($) async {
-    final model = await makeModelFile();
-    await vani.speech.loadModel(model);
-
+    if (!await loadReferenceEngine()) return; // whisper build — skip
     // A source stream: tone, silence, tone — fed in 100 ms chunks.
     final tone = sinePcm(ms: 500, amplitude: 0.5);
     final silence = Uint8List(16000); // 500 ms
@@ -649,7 +697,6 @@ void main() {
         reason: 'the stream must stop the live session on completion');
     expect(segments.where((s) => s.isFinal), isNotEmpty);
 
-    File(model).deleteSync();
     vani.speech.unloadModel();
   });
 

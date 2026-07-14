@@ -25,7 +25,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FLUTTER_VERSION: "3.41.0"
+  # Must bundle Dart >= 3.11.5 (plugin sdk: ^3.11.5; nitro 0.5.11 needs ^3.11.3).
+  # 3.41.0 shipped Dart 3.11.0 → `flutter pub get` failed version solving.
+  FLUTTER_VERSION: "3.44.4"
   PATROL_CLI_VERSION: "4.3.1" # compatible with patrol 4.5.0 (see compat table)
 
 jobs:

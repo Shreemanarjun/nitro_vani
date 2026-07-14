@@ -5,6 +5,10 @@ import PackageDescription
 // Vani<Module>Cpp for the Dart C API types used by @nitroNativeAsync stubs.
 // dart_api_dl.c is compiled ONCE (in VaniProcessorCpp) to avoid duplicate
 // symbol definitions of the Dart_*_DL function pointers.
+//
+// VaniSpeechCpp links a vendored whisper.cpp xcframework (device + simulator
+// arm64) for real speech-to-text. Regenerate it with
+// scripts/build_whisper_ios_sim.sh after scripts/fetch_whisper.sh.
 let package = Package(
   name: "nitro_vani",
   platforms: [.iOS(.v13)],
@@ -19,37 +23,32 @@ let package = Package(
       name: "VaniPermissionCpp",
       path: "Sources/VaniPermissionCpp",
       publicHeadersPath: "include",
-      cxxSettings: [
-        .headerSearchPath("include"),
-        .unsafeFlags(["-std=c++17"])
-      ]
+      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
     ),
     .target(
       name: "VaniAudioCpp",
       path: "Sources/VaniAudioCpp",
       publicHeadersPath: "include",
-      cxxSettings: [
-        .headerSearchPath("include"),
-        .unsafeFlags(["-std=c++17"])
-      ]
+      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
     ),
+    .binaryTarget(name: "whisper", path: "whisper.xcframework"),
     .target(
       name: "VaniSpeechCpp",
+      dependencies: ["whisper"],
       path: "Sources/VaniSpeechCpp",
       publicHeadersPath: "include",
       cxxSettings: [
         .headerSearchPath("include"),
-        .unsafeFlags(["-std=c++17"])
-      ]
+        .define("VANI_WHISPER"),
+        .unsafeFlags(["-std=c++17"]),
+      ],
+      linkerSettings: [.linkedFramework("Accelerate")]
     ),
     .target(
       name: "VaniProcessorCpp",
       path: "Sources/VaniProcessorCpp",
       publicHeadersPath: "include",
-      cxxSettings: [
-        .headerSearchPath("include"),
-        .unsafeFlags(["-std=c++17"])
-      ]
+      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
     ),
     .target(
       name: "nitro_vani",
@@ -61,6 +60,6 @@ let package = Package(
         .product(name: "FlutterFramework", package: "FlutterFramework"),
       ],
       path: "Sources/NitroVani"
-    )
+    ),
   ]
 )

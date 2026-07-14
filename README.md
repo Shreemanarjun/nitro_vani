@@ -1,111 +1,269 @@
 # nitro_vani
 
-Cross-platform audio capture, playback, and PCM/WAV processing for Flutter,
-built on the [Nitro](https://pub.dev/packages/nitro) FFI bridge (~µs call
-overhead, zero-copy PCM streams).
+Cross-platform audio **capture · playback · PCM/WAV processing · on-device
+transcription** for Flutter, built on the [Nitro](https://pub.dev/packages/nitro)
+FFI bridge (~µs call overhead, zero-copy PCM streams).
 
-| Platform | Capture / Replay backend | Permission |
-|---|---|---|
-| Android | `AudioRecord` / `AudioTrack` (Kotlin) | `RECORD_AUDIO` runtime flow |
-| iOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` |
-| macOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` |
-| Windows | miniaudio → WASAPI (C++) | always granted¹ |
-| Linux | miniaudio → PulseAudio/ALSA (C++) | always granted¹ |
+| Platform | Capture / Playback | Permission | Processing & Speech |
+|---|---|---|---|
+| Android | `AudioRecord` / `AudioTrack` (Kotlin) | `RECORD_AUDIO` runtime flow | shared C++ |
+| iOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` | shared C++ |
+| macOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` | shared C++ |
+| Windows | miniaudio → WASAPI (C++) | always granted¹ | shared C++ |
+| Linux | miniaudio → PulseAudio/ALSA (C++) | always granted¹ | shared C++ |
 
-¹ Desktop has no prompt at this layer; an OS privacy block surfaces as a
-`startCapture` error. Machines without audio devices (CI) fall back to
-miniaudio's null backend (`NITRO_VANI_NULL_AUDIO=1` forces it).
+¹ Desktop has no OS prompt at this layer; a privacy block surfaces as a
+`startCapture` error. Machines with no audio device (CI) use miniaudio's null
+backend (`NITRO_VANI_NULL_AUDIO=1`).
+
+---
 
 ## Architecture
 
-Three Nitro modules, generated and linked by `nitrogen`:
+Four Nitro modules — generated and linked by `nitrogen` — plus a plain-Dart
+facade:
 
 ```
 lib/src/
-├── vani_permission.native.dart   VaniPermission  — mic permission
-├── vani_audio.native.dart        VaniAudio       — capture + replay device I/O
-├── vani_processor.native.dart    VaniProcessor   — pure PCM/WAV math,
-│                                                   ONE shared C++ impl everywhere
-└── nitro_vani_facade.dart        NitroVani       — hand-written convenience facade
+├── vani_permission.native.dart   VaniPermission  — microphone permission
+├── vani_audio.native.dart        VaniAudio       — capture + playback device I/O
+├── vani_processor.native.dart    VaniProcessor   — pure PCM/WAV math (one shared C++ impl)
+├── vani_speech.native.dart       VaniSpeech      — on-device transcription
+└── nitro_vani_facade.dart        NitroVani       — convenience facade (+ transcribeStream)
 ```
 
-All `Future` methods are `@nitroNativeAsync`: no Dart isolate hop — the
-native side (Kotlin `suspend`, Swift `async`, C++ worker thread) posts the
-result straight to a Dart port. PCM chunks cross the bridge zero-copy.
+- Every `Future`-returning method is `@nitroNativeAsync` — no Dart-isolate hop;
+  native (Kotlin `suspend` / Swift `async` / C++ worker) posts the result
+  straight to a Dart port.
+- PCM crosses the bridge **zero-copy** (`PcmChunk.pcmData`).
+- `VaniProcessor` and `VaniSpeech` are one shared C++ implementation on every
+  platform; capture/playback and permission are native per platform.
 
-WAV files are written only by the shared C++ writer: capture emits PCM, the
-facade pipes `pcmStream` into `VaniProcessor`'s handle-based writer, and
-`RecordingSession.stop()` awaits both device shutdown and file finalization.
+---
 
-## Usage
+## Install
+
+```yaml
+dependencies:
+  nitro_vani: ^0.4.0
+```
 
 ```dart
 import 'package:nitro_vani/nitro_vani.dart';
-
 final vani = NitroVani.instance;
-
-// Permission (prompts only when undetermined)
-final status = await vani.ensurePermission();
-
-// Record to a WAV file while observing live audio
-final session = await vani.startRecording(
-  sampleRate: 16000,
-  outputFile: '$dir/take1.wav',
-);
-final sub = vani.audio.pcmStream.listen((chunk) {
-  final levels = vani.processor.computeLevels(chunk.pcmData); // C++ RMS/peak
-});
-final bytesWritten = await session.stop(); // WAV finalized when this returns
-await sub.cancel();
-
-// Inspect / read / resample
-final info = vani.processor.wavInfo('$dir/take1.wav');
-final pcm = vani.processor.wavReadPcm('$dir/take1.wav'); // zero-copy
-final pcm8k = vani.processor.resamplePcm16(pcm, 16000, 8000);
-
-// Spectrum + voice-activity detection (shared C++ DSP)
-final spectrum = vani.processor.computeSpectrum(pcm, 1024); // 512 magnitudes
-final vadFlags = vani.processor.detectSpeech(pcm, 16000, 20, -45.0);
-
-// Replay through the speaker, chunks mirrored on replayStream, with seek
-await vani.audio.startReplay('$dir/take1.wav');
-await vani.audio.seekReplay(1500);            // jump to 1.5 s
-await vani.audio.setReplaySpeed(1.5);         // 1.5× (pitch-preserving on mobile)
-final posMs = vani.audio.replayPositionMs;    // live playback position
-await vani.audio.stopReplay();
-
-// Transcription (VaniSpeech) — load a model, then transcribe or stream
-await vani.speech.loadModel(modelPath);
-final transcript = await vani.speech.transcribeFile('$dir/take1.wav', 'auto');
-for (final seg in transcript.segments) {
-  print('${seg.startMs}–${seg.endMs}ms: ${seg.text}');
-}
-
-// Real-time: pipe the capture stream straight into transcription
-final sub = vani.transcribeStream(
-  vani.audio.pcmStream.map((c) => c.pcmData),
-  sampleRate: 16000,
-).listen((seg) => print('live: ${seg.text} (final: ${seg.isFinal})'));
-await vani.startRecording(sampleRate: 16000);
-// … later: await sub.cancel();
 ```
 
-> **Transcription engine.** `VaniSpeech` ships a swappable engine. The default
-> does real VAD-based utterance segmentation with accurate timing; its segment
-> *text* is a placeholder. A whisper.cpp (GGML) backend plugs in at
-> `transcribeSamples()` in `src/HybridVaniSpeech.cpp` — `loadModel()` would
-> load the `.gguf` weights there. The lifecycle, streaming, and record
-> marshaling are production-shaped and stay unchanged.
+---
 
-Power users can skip the facade: `VaniPermission.instance`,
-`VaniAudio.instance`, and `VaniProcessor.instance` are exported directly.
+## Configuration
 
-## Host app requirements
+### Host-app permissions (required for capture)
 
-- **Android**: `<uses-permission android:name="android.permission.RECORD_AUDIO"/>`
-- **iOS**: `NSMicrophoneUsageDescription` in `Info.plist`
-- **macOS**: `NSMicrophoneUsageDescription` **and** the
-  `com.apple.security.device.audio-input` entitlement (both Debug and Release)
+- **Android** — `android/app/src/main/AndroidManifest.xml`:
+  ```xml
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  ```
+- **iOS** — `ios/Runner/Info.plist`:
+  ```xml
+  <key>NSMicrophoneUsageDescription</key>
+  <string>… why your app records …</string>
+  ```
+- **macOS** — `Info.plist` (same `NSMicrophoneUsageDescription`) **and** both
+  entitlement files (`Runner/DebugProfile.entitlements`, `Release.entitlements`):
+  ```xml
+  <key>com.apple.security.device.audio-input</key><true/>
+  ```
+- **Windows / Linux** — no manifest entries; on Windows a privacy block surfaces
+  as a `startCapture` error.
+
+### Audio format
+
+Capture is **16-bit mono PCM** at the sample rate you pass to `startCapture` /
+`startRecording` (Apple converts the hardware rate down for you). Common rates:
+`8000`, `16000` (default, ideal for speech/ASR), `44100`, `48000`.
+
+### Real speech-to-text (whisper.cpp)
+
+Off by default (the plugin stays light). See **[Transcription](#transcription-vanispeech)**
+for the per-platform enable steps.
+
+### Environment flags
+
+| Flag | Effect |
+|---|---|
+| `NITRO_VANI_NULL_AUDIO=1` | Desktop miniaudio uses the null backend (silent capture / swallowed playback) — for CI/headless. |
+
+---
+
+## Quick start
+
+```dart
+final vani = NitroVani.instance;
+
+// Permission — prompts only when undetermined, never twice.
+final status = await vani.ensurePermission();          // MicPermissionStatus
+
+// Record to a WAV while observing live audio.
+final session = await vani.startRecording(sampleRate: 16000, outputFile: path);
+final sub = vani.audio.pcmStream.listen((chunk) {
+  final levels = vani.processor.computeLevels(chunk.pcmData);  // C++ RMS/peak
+});
+final bytesWritten = await session.stop();             // WAV finalized here
+await sub.cancel();
+
+// Play back with seek + speed.
+await vani.audio.startReplay(path);
+await vani.audio.seekReplay(1500);                      // jump to 1.5 s
+await vani.audio.setReplaySpeed(1.5);                   // pitch-preserving on mobile
+await vani.audio.stopReplay();
+```
+
+---
+
+## API reference
+
+### `NitroVani` (facade — `NitroVani.instance`)
+
+| Member | Description |
+|---|---|
+| `permission` / `audio` / `processor` / `speech` | the four module singletons |
+| `Future<MicPermissionStatus> ensurePermission()` | check, and prompt only if undetermined |
+| `Future<RecordingSession> startRecording({int sampleRate = 16000, String? outputFile})` | start capture; pipes `pcmStream` into the C++ WAV writer when `outputFile` is set |
+| `Stream<TranscriptSegment> transcribeStream(Stream<Uint8List> source, {int sampleRate = 16000, String language = 'auto'})` | feed any PCM stream into `VaniSpeech`, yield live segments |
+
+`RecordingSession`: `String? outputFile`, `Future<int> stop()` (awaits device
+shutdown + WAV finalize, returns bytes written), `Future<void> abort()` (discard
+partial file).
+
+### `VaniPermission` (`vani.permission`)
+
+| Member | Kind |
+|---|---|
+| `Future<MicPermissionStatus> checkPermission()` | async |
+| `Future<MicPermissionStatus> requestPermission()` | async (shows OS prompt) |
+| `MicPermissionStatus get currentPermissionStatus` | sync snapshot |
+| `Stream<MicPermissionStatus> get permissionStream` | changes mid-session |
+| `Future<void> openSettings()` | deep-link to the OS mic settings |
+
+`enum MicPermissionStatus { granted, denied, deniedForever, restricted, notDetermined }`
+
+### `VaniAudio` (`vani.audio`)
+
+| Member | Kind |
+|---|---|
+| `Future<void> startCapture(int sampleRate)` / `Future<void> stopCapture()` | async |
+| `void pauseCapture()` / `void resumeCapture()` | sync |
+| `Stream<PcmChunk> get pcmStream` | live 16-bit mono PCM (zero-copy) |
+| `Future<void> startReplay(String filePath)` / `Future<void> stopReplay()` | async |
+| `void pauseReplay()` / `void resumeReplay()` | sync |
+| `Future<void> seekReplay(int positionMs)` | async (works while paused) |
+| `Future<void> setReplaySpeed(double speed)` | 0.5–2.0, pitch-preserving on mobile |
+| `void setReplayVolume(double volume)` | 0.0–1.0 |
+| `Stream<PcmChunk> get replayStream` | decoded chunks during playback |
+| `Future<AudioDeviceList> getInputDevices()` / `Future<void> setInputDevice(String id)` | enumerate / select mic (`''` = default) |
+| `void setCaptureProcessing(bool noiseSuppression, bool echoCancellation, bool autoGain)` | best-effort mic DSP |
+| `Stream<AudioSessionEvent> get audioEvents` | interruptions / device / route changes |
+| `bool get isCapturing` · `bool get isReplaying` · `int get replayPositionMs` | state |
+
+`PcmChunk { Uint8List pcmData; int timestampMs; int sampleRate; }`
+`AudioDeviceList { List<String> ids; List<String> names; int defaultIndex; }`
+`enum AudioSessionEvent { interruptionBegan, interruptionEnded, deviceConnected, deviceDisconnected, routeChanged }`
+
+### `VaniProcessor` (`vani.processor`) — shared C++, no device/OS deps
+
+| Member | Description |
+|---|---|
+| `int wavWriterOpen(String path, int sampleRate, int channels)` | open a streaming WAV writer → handle |
+| `void wavWriterAppend(int handle, Uint8List pcm)` | append raw PCM (buffered) |
+| `int wavWriterCheckpoint(int handle)` | flush + patch header mid-write (crash-safe) → bytes |
+| `Future<int> wavWriterFinalize(int handle)` | flush, patch sizes, fsync, close → bytes |
+| `void wavWriterAbort(int handle)` | close + delete partial file |
+| `WavInfo wavInfo(String path)` | parse header (throws on malformed) |
+| `Uint8List wavReadPcm(String path)` | whole PCM payload (zero-copy) |
+| `LevelInfo computeLevels(Uint8List pcm)` | RMS + peak, 0.0–1.0 |
+| `Uint8List resamplePcm16(Uint8List pcm, int fromRate, int toRate)` | linear resample |
+| `Float32List computeSpectrum(Uint8List pcm, int fftSize)` | Hann-windowed FFT magnitudes (power-of-two 64–8192) |
+| `Uint8List detectSpeech(Uint8List pcm, int sampleRate, int windowMs, double thresholdDb)` | 1 byte/window energy VAD |
+| `Float32List computeMelSpectrogram(Uint8List pcm, int sampleRate, int fftSize, int hopSize, int melBands)` | log-mel frames |
+| `Future<int> trimWav(String inPath, int startMs, int endMs, String outPath)` | copy a range → new file |
+| `Future<int> appendWav(String dstPath, String srcPath)` | concatenate matching WAVs |
+| `Uint8List trimSilencePcm(Uint8List pcm, int sampleRate, int windowMs, double thresholdDb)` | drop leading/trailing silence |
+| `Uint8List normalizePcm(Uint8List pcm, double targetPeakDb)` | peak-normalize (e.g. `-1.0`) |
+| `Float32List computePeaks(String path, int buckets)` | streamed file envelope (no full load) |
+| `Uint8List detectSpeechFile(String path, int windowMs, double thresholdDb)` | file variant of `detectSpeech` |
+
+`WavInfo { int sampleRate, channels, bitsPerSample, dataBytes, durationMs; }`
+`LevelInfo { double rms, peak; }`
+
+### `VaniSpeech` (`vani.speech`)
+
+| Member | Description |
+|---|---|
+| `Future<bool> loadModel(String modelPath)` | load the model (whisper GGML/GGUF; reference engine validates the file) |
+| `bool get isModelLoaded` · `void unloadModel()` | lifecycle |
+| `Future<Transcript> transcribeFile(String path, String language)` | one-shot from a WAV |
+| `Future<Transcript> transcribePcm(Uint8List pcm, int sampleRate, String language)` | one-shot from a buffer |
+| `void startLiveTranscription(int sampleRate, String language)` | begin a live session |
+| `void feedAudio(Uint8List pcm)` | push a chunk into the live session |
+| `Future<Transcript> stopLiveTranscription()` | end + flush → full transcript |
+| `bool get isTranscribing` | state |
+| `Stream<TranscriptSegment> get liveSegments` | partials (non-final) + finals |
+
+`TranscriptSegment { String text; int startMs, endMs; double confidence; bool isFinal; }`
+`Transcript { String fullText; List<TranscriptSegment> segments; int durationMs; }`
+
+Transcription methods throw until a model is loaded. `language` is an ISO code
+(e.g. `'en'`) or `'auto'`.
+
+---
+
+## Transcription (VaniSpeech)
+
+`VaniSpeech` ships a **swappable engine**. The default does real VAD-based
+utterance segmentation with accurate timing; its segment *text* is a
+placeholder. Building with **whisper.cpp** produces real speech-to-text — the
+Dart API is identical either way.
+
+**Per-platform wiring** (all verified transcribing `say`-generated speech —
+"the quick brown fox …"):
+
+| Platform | How whisper links | Status |
+|---|---|---|
+| **iOS** | SPM `binaryTarget` → vendored `ios/nitro_vani/whisper.xcframework` (device + sim); `VaniSpeechCpp` defines `VANI_WHISPER`. Build with `scripts/build_whisper_ios_sim.sh`. | ✅ verified on the simulator |
+| **Android** | NDK CMake `-DVANI_WITH_WHISPER=ON` via `-Pvani.whisper=true` (set in `example/android/gradle.properties`). | ✅ verified on the emulator |
+| **macOS / Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
+
+Enable, once: `scripts/fetch_whisper.sh` (vendor sources), then the per-platform
+step above, then load a model (any whisper GGML/GGUF, e.g. `ggml-tiny.en-q5_1.bin`
+~31 MB from <https://huggingface.co/ggerganov/whisper.cpp>). The example's
+**"Use Whisper tiny (~31 MB)"** button downloads and loads it for you.
+
+```dart
+await vani.speech.loadModel(modelPath);
+final t = await vani.speech.transcribeFile(wavPath, 'en');
+for (final s in t.segments) print('${s.startMs}–${s.endMs}ms: ${s.text}');
+
+// Real-time: pipe the capture stream straight into transcription.
+final sub = vani.transcribeStream(
+  vani.audio.pcmStream.map((c) => c.pcmData), sampleRate: 16000,
+).listen((seg) => print('${seg.isFinal ? "final" : "partial"}: ${seg.text}'));
+await vani.startRecording(sampleRate: 16000);
+```
+
+The whisper backend plugs in at `transcribeSamples()` in
+`src/HybridVaniSpeech.cpp` — `loadModel()` loads the weights there.
+
+---
+
+## Example app
+
+`example/` is a live demo and the test bed: responsive layout (phone → tablet
+two-pane), gradient hero with live status, theme toggle, oscilloscope, spectrum
+analyzer, VAD-tinted waveforms, dB meter, a scrubbable player (tap-to-seek,
+±5 s, speed), device picker, and a live-transcript panel. It bundles a tiny
+reference model so transcription works out of the box.
+
+---
 
 ## Development
 
@@ -116,26 +274,20 @@ nitrogen generate   # build_runner codegen + auto-link (Dart/Kotlin/Swift/C++)
 nitrogen link       # re-wire platform builds only
 ```
 
-Hand-written native code:
-
-- `android/src/main/kotlin/.../VaniPermissionImpl.kt`, `VaniAudioImpl.kt`
-- `ios/Classes/` + `macos/Classes/` (CocoaPods) and
-  `ios/nitro_vani/`, `macos/nitro_vani/` (SPM — canonical for Flutter 3.41+;
-  keep the impl copies in sync)
-- `src/HybridVaniProcessor.cpp` (all platforms),
-  `src/HybridVaniAudio.cpp` + `src/HybridVaniPermission.cpp` (desktop),
-  `src/third_party/miniaudio.h` (vendored, MIT-0)
+Hand-written native code: `android/src/main/kotlin/.../Vani*Impl.kt`,
+`ios/Classes/` + `macos/Classes/` (+ SPM `ios|macos/nitro_vani/Sources/`),
+`src/HybridVani*.cpp` (shared C++), `src/third_party/miniaudio.h` (vendored).
 
 ## Testing
 
 ```sh
-# Android / iOS (Patrol: native permission-dialog automation)
+# Android / iOS (Patrol — native permission-dialog automation)
 cd example && patrol test -t patrol_test/nitro_vani_patrol_test.dart
 
 # macOS / Windows / Linux (and iOS simulator)
 cd example && flutter test integration_test/desktop_test.dart -d macos
 ```
 
-The example app doubles as a live demo: oscilloscope, rolling waveform,
-dB meter with peak-hold, and a replay waveform with playback progress — all
-fed by `pcmStream`/`replayStream` and the C++ `computeLevels`.
+Green on Android (whisper), iOS simulator (whisper), and macOS (reference
+engine). Real transcription is verified by tests that transcribe generated
+speech and assert the recognized words.

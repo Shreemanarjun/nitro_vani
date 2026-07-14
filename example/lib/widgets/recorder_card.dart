@@ -29,34 +29,69 @@ class RecorderCard extends StatelessWidget {
             // Transcription toggle + model status.
             Watch((context) {
               final ready = ctrl.modelLoaded.value;
-              return Row(
+              final downloading = ctrl.modelDownloadProgress.value;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    ready ? Icons.check_circle : Icons.hourglass_empty,
-                    size: 15,
-                    color: ready
-                        ? context.vani.statusGood
-                        : Theme.of(context).hintColor,
+                  Row(
+                    children: [
+                      Icon(
+                        ready ? Icons.check_circle : Icons.hourglass_empty,
+                        size: 15,
+                        color: ready
+                            ? context.vani.statusGood
+                            : Theme.of(context).hintColor,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          ready
+                              ? 'Model: ${ctrl.modelKind.value}'
+                              : 'Loading transcription model…',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).hintColor,
+                          ),
+                        ),
+                      ),
+                      const Text('Transcribe', style: TextStyle(fontSize: 12)),
+                      Switch(
+                        value: ctrl.transcribeWhileRecording.value,
+                        onChanged: (ctrl.isCapturing.value || !ready)
+                            ? null
+                            : (v) => ctrl.transcribeWhileRecording.value = v,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      ready
-                          ? 'Transcription model loaded'
-                          : 'Loading transcription model…',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).hintColor,
+                  if (downloading != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: LinearProgressIndicator(value: downloading),
+                          ),
+                          const SizedBox(width: 8),
+                          Text('${(downloading * 100).round()}%',
+                              style: const TextStyle(fontSize: 11)),
+                        ],
+                      ),
+                    )
+                  else if (ctrl.modelKind.value != 'Whisper tiny.en')
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: ctrl.isCapturing.value
+                            ? null
+                            : ctrl.downloadAndUseWhisper,
+                        icon: const Icon(Icons.download, size: 16),
+                        label: const Text('Use Whisper tiny (~31 MB)'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                        ),
                       ),
                     ),
-                  ),
-                  const Text('Transcribe', style: TextStyle(fontSize: 12)),
-                  Switch(
-                    value: ctrl.transcribeWhileRecording.value,
-                    onChanged: (ctrl.isCapturing.value || !ready)
-                        ? null
-                        : (v) => ctrl.transcribeWhileRecording.value = v,
-                  ),
                 ],
               );
             }),
