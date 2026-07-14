@@ -40,3 +40,5 @@ example/assets/models/*.bin
 ios/Frameworks/libwhisper_ios_sim.a
 ios/Frameworks/libwhisper_ios_dev.a
 ios/whisper_include/
+
+macos/Frameworks/libwhisper_macos.a

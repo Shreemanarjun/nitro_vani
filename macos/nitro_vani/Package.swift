@@ -42,14 +42,20 @@ let package = Package(
                 .unsafeFlags(["-std=c++17"])
             ]
         ),
+        // Real whisper.cpp STT on macOS (vendored arm64 xcframework, built by
+        // scripts/build_whisper_macos.sh). VaniSpeechCpp defines VANI_WHISPER.
+        .binaryTarget(name: "whisper", path: "whisper.xcframework"),
         .target(
             name: "VaniSpeechCpp",
+            dependencies: ["whisper"],
             path: "Sources/VaniSpeechCpp",
             publicHeadersPath: "include",
             cxxSettings: [
                 .headerSearchPath("include"),
+                .define("VANI_WHISPER"),
                 .unsafeFlags(["-std=c++17"])
-            ]
+            ],
+            linkerSettings: [.linkedFramework("Accelerate")]
         ),
         .target(
             name: "nitro_vani",
