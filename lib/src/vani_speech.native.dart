@@ -84,12 +84,18 @@ class TranscriptSegment {
   final int endMs;
   final double confidence; // 0.0–1.0
   final bool isFinal;
+
+  /// Wall-clock milliseconds the engine spent recognizing this segment
+  /// (whisper inference time; 0 on the reference engine). Useful for surfacing
+  /// per-segment transcription latency in a UI.
+  final int inferenceMs;
   const TranscriptSegment({
     required this.text,
     required this.startMs,
     required this.endMs,
     required this.confidence,
     required this.isFinal,
+    required this.inferenceMs,
   });
 }
 

@@ -16,6 +16,7 @@ extension TranscriptSegmentRecordExt on TranscriptSegment {
     endMs: r.readInt(),
     confidence: r.readDouble(),
     isFinal: r.readBool(),
+    inferenceMs: r.readInt(),
   );
 
   void writeFields(RecordWriter writer) {
@@ -24,6 +25,7 @@ extension TranscriptSegmentRecordExt on TranscriptSegment {
     writer.writeInt(endMs);
     writer.writeDouble(confidence);
     writer.writeBool(isFinal);
+    writer.writeInt(inferenceMs);
   }
 
   Pointer<Uint8> toNative(Allocator alloc) {

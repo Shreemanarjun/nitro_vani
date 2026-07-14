@@ -30,8 +30,11 @@
 #include "whisper.h"
 #endif
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -292,9 +295,13 @@ TranscriptSegment toSegment(const Utterance& u, const int16_t* samples,
     const size_t end =
         (size_t)std::min((int64_t)count, u.endMs * sampleRate / 1000);
     TranscriptSegment seg;
+    const auto t0 = std::chrono::steady_clock::now();
     seg.text = transcribeSamples(samples + begin,
                                  end > begin ? end - begin : 0, sampleRate,
                                  language);
+    const auto t1 = std::chrono::steady_clock::now();
+    seg.inferenceMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
     seg.startMs = u.startMs;
     seg.endMs = u.endMs;
     seg.confidence = u.confidence;
@@ -323,6 +330,19 @@ Transcript buildTranscript(const int16_t* samples, size_t count, int sampleRate,
 
 class VaniSpeechImpl final : public HybridVaniSpeech {
 public:
+    // Stop and join the live worker before its std::thread member is destroyed
+    // — destroying a joinable std::thread calls std::terminate() (the SIGABRT
+    // seen when the app is quit mid-recording, as the global impl is torn down
+    // at exit()).
+    ~VaniSpeechImpl() override {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _liveStop.store(true);
+        }
+        _liveCv.notify_all();
+        joinWorkerOnce();
+    }
+
     // ── Model lifecycle ──
 
     void loadModel(const std::string& modelPath, NitroError* _nitro_err,
@@ -429,6 +449,13 @@ public:
     }
 
     // ── Live transcription ──
+    //
+    // Threading model: feedAudio() runs on the Dart isolate that pumps the mic
+    // stream, so it MUST NOT block — it only copies the borrowed PCM into the
+    // shared buffer and wakes the worker. All VAD segmentation and whisper
+    // inference happen on a single dedicated worker thread, so the calling
+    // isolate never stalls (no main-thread jank) and segments surface as soon
+    // as inference finishes rather than on the next feed.
 
     void startLiveTranscription(int64_t sampleRate,
                                 const std::string& language) override {
@@ -442,77 +469,223 @@ public:
         _liveSampleRate = (int)sampleRate;
         _liveLanguage = language;
         _liveSamples.clear();
+        _liveFinalized.clear();
+        _liveBaseMs = 0;
         _liveEmittedUpToMs = 0;
+        _liveNewData = false;
+        _liveStop.store(false);
         _transcribing.store(true);
+        // The worker blocks on _liveCv until data arrives; safe to spawn while
+        // holding _mutex (it just waits to acquire the lock we hold).
+        _liveWorker = std::thread(&VaniSpeechImpl::liveWorkerLoop, this);
     }
 
     void feedAudio(const uint8_t* pcm, size_t pcm_length) override {
         if (!_transcribing.load()) return;
-        std::lock_guard<std::mutex> lock(_mutex);
         const int16_t* in = (const int16_t*)pcm;
-        _liveSamples.insert(_liveSamples.end(), in,
-                            in + (pcm_length / 2));
-
-        // Re-segment the accumulated audio. Utterances that end before the
-        // current tail (i.e. followed by silence) are finalized and emitted
-        // once; the trailing in-progress utterance is emitted as non-final.
-        const auto utterances = segment(_liveSamples.data(),
-                                        _liveSamples.size(), _liveSampleRate);
-        if (utterances.empty()) return;
-        const int64_t totalMs =
-            (int64_t)_liveSamples.size() * 1000 / _liveSampleRate;
-
-        for (const auto& u : utterances) {
-            const bool trailing = u.endMs >= totalMs - 40; // within one window
-            if (!trailing && u.endMs > _liveEmittedUpToMs) {
-                auto seg = toSegment(u, _liveSamples.data(), _liveSamples.size(),
-                                     _liveSampleRate, _liveLanguage, true);
-                emit_liveSegments(seg.toNativeBuffer());
-                _liveEmittedUpToMs = u.endMs;
-            } else if (trailing) {
-                auto seg = toSegment(u, _liveSamples.data(), _liveSamples.size(),
-                                     _liveSampleRate, _liveLanguage, false);
-                emit_liveSegments(seg.toNativeBuffer());
-            }
+        const size_t n = pcm_length / 2;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            // Copy the borrowed PCM (only valid for this call) and wake the
+            // worker. This is the ONLY work done on the caller's thread.
+            _liveSamples.insert(_liveSamples.end(), in, in + n);
+            _liveNewData = true;
         }
+        _liveCv.notify_one();
     }
 
     void stopLiveTranscription(NitroError* /*_nitro_err*/,
                                int64_t dartPort) override {
-        std::vector<int16_t> samples;
-        int sampleRate;
-        std::string language;
+        if (!_transcribing.load()) {
+            Transcript t{}; // no active session — empty, zero-initialized
+            postRecord(dartPort, t.toNativeBuffer());
+            return;
+        }
+        // Signal the worker to exit; do the join + final flush on a detached
+        // thread so the calling isolate is never blocked by inference/join.
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            _transcribing.store(false);
-            samples.swap(_liveSamples);
-            sampleRate = _liveSampleRate;
-            language = _liveLanguage;
-            _liveEmittedUpToMs = 0;
+            _liveStop.store(true);
         }
-        // Full transcript of everything fed. Emit the final closing segment
-        // for any trailing utterance so subscribers see it as final too.
-        const Transcript t =
-            buildTranscript(samples.data(), samples.size(), sampleRate, language);
-        if (!t.segments.empty()) {
-            emit_liveSegments(t.segments.back().toNativeBuffer());
-        }
-        postRecord(dartPort, t.toNativeBuffer());
+        _liveCv.notify_all();
+        std::thread([this, dartPort] {
+            joinWorkerOnce();
+
+            std::vector<int16_t> samples;
+            int rate;
+            int64_t base, emittedUpTo;
+            std::string lang;
+            std::vector<TranscriptSegment> finalized;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                samples.swap(_liveSamples);
+                rate = _liveSampleRate;
+                base = _liveBaseMs;
+                emittedUpTo = _liveEmittedUpToMs;
+                lang = _liveLanguage;
+                finalized.swap(_liveFinalized);
+            }
+            const int64_t totalMs =
+                base + (rate > 0 ? (int64_t)samples.size() * 1000 / rate : 0);
+
+            // Finalize any trailing (in-progress) utterance left in the buffer.
+            const auto utterances = segment(samples.data(), samples.size(), rate);
+            for (const auto& u : utterances) {
+                const int64_t absEnd = base + u.endMs;
+                if (absEnd <= emittedUpTo) continue;
+                auto seg = toSegment(u, samples.data(), samples.size(), rate,
+                                     lang, true);
+                seg.startMs = base + u.startMs;
+                seg.endMs = absEnd;
+                emit_liveSegments(seg.toNativeBuffer());
+                finalized.push_back(seg);
+                emittedUpTo = absEnd;
+            }
+
+            Transcript t;
+            std::string full;
+            for (const auto& s : finalized) {
+                if (!full.empty()) full += " ";
+                full += s.text;
+                t.segments.push_back(s);
+            }
+            t.fullText = full;
+            t.durationMs = totalMs;
+
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _liveSamples.clear();
+                _liveFinalized.clear();
+                _liveBaseMs = 0;
+                _liveEmittedUpToMs = 0;
+                _liveStop.store(false);
+                _transcribing.store(false);
+            }
+            postRecord(dartPort, t.toNativeBuffer());
+        }).detach();
     }
 
     bool get_isTranscribing() const override { return _transcribing.load(); }
 
 private:
+    // Joins the worker at most once even if the stop-flush thread and the
+    // destructor race — a second std::thread::join() would std::terminate().
+    void joinWorkerOnce() {
+        std::lock_guard<std::mutex> lock(_joinMutex);
+        if (_liveWorker.joinable()) _liveWorker.join();
+    }
+
+    // Dedicated inference thread: waits for fed audio, segments the accumulated
+    // buffer, runs whisper on completed utterances (emitting them final) and on
+    // the trailing utterance (emitting throttled partials). Finalized audio is
+    // dropped from the front so the buffer and the per-iteration segmentation
+    // stay bounded during long sessions.
+    void liveWorkerLoop() {
+        using clock = std::chrono::steady_clock;
+        clock::time_point lastPartial{}; // epoch → first partial emits promptly
+        const auto partialInterval = std::chrono::milliseconds(600);
+
+        while (true) {
+            std::vector<int16_t> samples;
+            int rate;
+            int64_t base, emittedUpTo;
+            std::string lang;
+            {
+                std::unique_lock<std::mutex> lock(_mutex);
+                _liveCv.wait(lock,
+                             [this] { return _liveNewData || _liveStop.load(); });
+                if (_liveStop.load()) return; // stop/dtor flushes or discards
+                _liveNewData = false;
+                samples = _liveSamples; // snapshot; inference runs unlocked
+                rate = _liveSampleRate;
+                base = _liveBaseMs;
+                emittedUpTo = _liveEmittedUpToMs;
+                lang = _liveLanguage;
+            }
+            if (rate <= 0 || samples.empty()) continue;
+
+            const auto utterances = segment(samples.data(), samples.size(), rate);
+            if (utterances.empty()) continue;
+            const int64_t tailMs = (int64_t)samples.size() * 1000 / rate;
+
+            // Cap a single utterance so continuous speech with no pause can't
+            // grow the buffer (and each partial pass) without bound: past this
+            // length the trailing utterance is force-finalized and compacted,
+            // and speech continues as a fresh utterance.
+            const int64_t maxUtteranceMs = 20000;
+
+            int64_t finalizedRelEnd = -1; // relative ms we can safely drop
+            for (size_t k = 0; k < utterances.size(); k++) {
+                if (_liveStop.load()) return; // bail fast on stop/shutdown
+                const auto& u = utterances[k];
+                // The last utterance is "trailing" (in progress) only if it runs
+                // up to the buffer tail; anything before it is followed by
+                // silence and is complete.
+                const bool trailing =
+                    (k + 1 == utterances.size()) && (u.endMs >= tailMs - 40);
+                const bool finalize =
+                    !trailing || (u.endMs - u.startMs >= maxUtteranceMs);
+                const int64_t absStart = base + u.startMs;
+                const int64_t absEnd = base + u.endMs;
+
+                if (finalize) {
+                    if (absEnd <= emittedUpTo) continue;
+                    auto seg = toSegment(u, samples.data(), samples.size(), rate,
+                                         lang, true);
+                    seg.startMs = absStart;
+                    seg.endMs = absEnd;
+                    emit_liveSegments(seg.toNativeBuffer());
+                    {
+                        std::lock_guard<std::mutex> lock(_mutex);
+                        _liveFinalized.push_back(seg);
+                        _liveEmittedUpToMs = absEnd;
+                    }
+                    emittedUpTo = absEnd;
+                    finalizedRelEnd = u.endMs;
+                } else {
+                    const auto now = clock::now();
+                    if (now - lastPartial < partialInterval) continue;
+                    lastPartial = now;
+                    auto seg = toSegment(u, samples.data(), samples.size(), rate,
+                                         lang, false);
+                    seg.startMs = absStart;
+                    seg.endMs = absEnd;
+                    emit_liveSegments(seg.toNativeBuffer());
+                }
+            }
+
+            // Drop finalized audio from the front so the buffer stays bounded.
+            if (finalizedRelEnd > 0) {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const size_t drop = std::min(
+                    _liveSamples.size(),
+                    (size_t)(finalizedRelEnd * rate / 1000));
+                if (drop > 0) {
+                    _liveSamples.erase(_liveSamples.begin(),
+                                       _liveSamples.begin() + drop);
+                    _liveBaseMs = base + (int64_t)drop * 1000 / rate;
+                }
+            }
+        }
+    }
+
     std::mutex _mutex;
     std::atomic<bool> _modelLoaded{false};
     std::atomic<bool> _transcribing{false};
     std::string _modelPath;
 
-    // Live session state (guarded by _mutex).
-    std::vector<int16_t> _liveSamples;
+    // Live session state (guarded by _mutex unless noted).
+    std::vector<int16_t> _liveSamples; // un-dropped tail of fed audio
+    std::vector<TranscriptSegment> _liveFinalized; // completed segments so far
     int _liveSampleRate = 16000;
     std::string _liveLanguage;
-    int64_t _liveEmittedUpToMs = 0;
+    int64_t _liveBaseMs = 0;        // ms dropped before _liveSamples[0]
+    int64_t _liveEmittedUpToMs = 0; // absolute end ms of the last final segment
+    std::condition_variable _liveCv;
+    std::thread _liveWorker;
+    std::mutex _joinMutex; // serializes joinWorkerOnce()
+    bool _liveNewData = false;
+    std::atomic<bool> _liveStop{false};
 };
 
 VaniSpeechImpl g_speechImpl;

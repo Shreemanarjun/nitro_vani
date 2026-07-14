@@ -70,6 +70,17 @@ class VaniController {
   /// Live transcript text accumulated during recording (from transcribeStream).
   final liveTranscript = signal('');
 
+  /// Finalized transcript segments (one per recognized utterance), oldest
+  /// first — each carries its audio time range, confidence, and the wall-clock
+  /// ms the engine spent recognizing it ([plugin.TranscriptSegment.inferenceMs]).
+  final transcriptSegments = signal<List<plugin.TranscriptSegment>>(const []);
+
+  /// The in-progress (non-final) segment currently being recognized, or null.
+  final partialSegment = signal<plugin.TranscriptSegment?>(null);
+
+  /// Cumulative wall-clock ms the engine has spent transcribing this session.
+  final totalInferenceMs = signal(0);
+
   /// Whether live transcription runs alongside capture.
   final transcribeWhileRecording = signal(true);
 
@@ -360,21 +371,25 @@ class VaniController {
       if (transcribeWhileRecording.value && modelLoaded.value) {
         liveTranscript.value = '';
         _liveSegments.clear();
+        transcriptSegments.value = const [];
+        partialSegment.value = null;
+        totalInferenceMs.value = 0;
         _transcriptSub = _vani
             .transcribeStream(
               _vani.audio.pcmStream.map((c) => c.pcmData),
               sampleRate: selectedSampleRate.value,
             )
             .listen((segment) {
-          // Non-final segments replace the tail; final segments commit it.
-          final committed =
-              _liveSegments.where((s) => s.isFinal).map((s) => s.text).join(' ');
+          // Final segments commit a card; non-final ones update the live tail.
           if (segment.isFinal) {
             _liveSegments.add(segment);
+            transcriptSegments.value = List.unmodifiable(_liveSegments);
+            partialSegment.value = null;
+            totalInferenceMs.value += segment.inferenceMs;
             liveTranscript.value =
-                '$committed ${segment.text}'.trim();
+                _liveSegments.map((s) => s.text).join(' ').trim();
           } else {
-            liveTranscript.value = '$committed ${segment.text}'.trim();
+            partialSegment.value = segment;
           }
         });
       }

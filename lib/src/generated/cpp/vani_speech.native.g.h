@@ -128,6 +128,7 @@ struct TranscriptSegment {
     int64_t endMs;
     double confidence;
     bool isFinal;
+    int64_t inferenceMs;
 
     static TranscriptSegment fromNative(NitroCppBuffer buf) {
         NitroRecordReader _r(buf);
@@ -141,6 +142,7 @@ struct TranscriptSegment {
         _obj.endMs = _r.readInt();
         _obj.confidence = _r.readDouble();
         _obj.isFinal = _r.readBool();
+        _obj.inferenceMs = _r.readInt();
         return _obj;
     }
 
@@ -151,6 +153,7 @@ struct TranscriptSegment {
         w.writeInt(endMs);
         w.writeDouble(confidence);
         w.writeBool(isFinal);
+        w.writeInt(inferenceMs);
     }
 
     /// Heap-allocated [4B length][payload] for returning to Dart.

@@ -4,6 +4,7 @@ import 'package:signals_flutter/signals_flutter.dart';
 import '../theme.dart';
 import '../vani_controller.dart';
 import 'common.dart';
+import 'transcript_view.dart';
 import 'waveform.dart';
 
 // ---------------------------------------------------------------------------
@@ -388,53 +389,23 @@ class RecorderCard extends StatelessWidget {
                                 : 'Speech ${clock(speechSecs)} ($speechPct%)',
                             silenceLabel: 'Silence ${clock(silenceSecs)}',
                           ),
-                          const SizedBox(height: 10),
-                          // Live transcription over the capture stream.
-                          Watch((context) {
-                            final text = ctrl.liveTranscript.value;
-                            return Container(
-                              width: double.infinity,
-                              constraints: const BoxConstraints(minHeight: 44),
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: context.vani.chartSurface,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(Icons.subtitles_outlined,
-                                          size: 14,
-                                          color: Theme.of(context).hintColor),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Live transcript',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: Theme.of(context).hintColor,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    text.isEmpty ? 'Listening…' : text,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: text.isEmpty
-                                          ? Theme.of(context).hintColor
-                                          : Theme.of(context)
-                                              .colorScheme
-                                              .onSurface,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }),
+                          // Live transcription over the capture stream — one
+                          // card per recognized utterance, each showing its
+                          // audio time-range, confidence and transcribe latency.
+                          if (ctrl.transcribeWhileRecording.value &&
+                              ctrl.modelLoaded.value) ...[
+                            const SizedBox(height: 10),
+                            Watch((context) {
+                              final compact =
+                                  MediaQuery.sizeOf(context).width < 600;
+                              return TranscriptView(
+                                segments: ctrl.transcriptSegments.value,
+                                partial: ctrl.partialSegment.value,
+                                totalInferenceMs: ctrl.totalInferenceMs.value,
+                                compact: compact,
+                              );
+                            }),
+                          ],
                         ],
                       );
                     }),

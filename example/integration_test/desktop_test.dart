@@ -34,6 +34,45 @@ Uint8List sinePcm({
 String tmpPath(String name) =>
     '${Directory.systemTemp.path}${Platform.pathSeparator}nitro_vani_test_$name';
 
+/// Minimal 16-bit PCM WAV reader → (mono int16 little-endian bytes, sampleRate).
+/// Used by the guarded live-whisper test to feed a real speech file.
+(Uint8List, int) readWavPcm(String path) {
+  final bytes = File(path).readAsBytesSync();
+  final bd = ByteData.sublistView(bytes);
+  if (bytes.length < 12 ||
+      String.fromCharCodes(bytes.sublist(0, 4)) != 'RIFF' ||
+      String.fromCharCodes(bytes.sublist(8, 12)) != 'WAVE') {
+    throw StateError('Not a WAV file: $path');
+  }
+  var pos = 12;
+  var sampleRate = 16000, channels = 1, bits = 16;
+  while (pos + 8 <= bytes.length) {
+    final id = String.fromCharCodes(bytes.sublist(pos, pos + 4));
+    final size = bd.getUint32(pos + 4, Endian.little);
+    pos += 8;
+    if (id == 'fmt ') {
+      channels = bd.getUint16(pos + 2, Endian.little);
+      sampleRate = bd.getUint32(pos + 4, Endian.little);
+      bits = bd.getUint16(pos + 14, Endian.little);
+    } else if (id == 'data') {
+      if (bits != 16) throw StateError('Only 16-bit PCM WAV supported: $path');
+      final end = math.min(pos + size, bytes.length);
+      if (channels == 1) {
+        return (Uint8List.sublistView(bytes, pos, end), sampleRate);
+      }
+      final frames = (end - pos) ~/ (channels * 2);
+      final src = Int16List.sublistView(Uint8List.sublistView(bytes, pos, end));
+      final mono = Int16List(frames);
+      for (var i = 0; i < frames; i++) {
+        mono[i] = src[i * channels]; // downmix to first channel
+      }
+      return (mono.buffer.asUint8List(), sampleRate);
+    }
+    pos += size + (size & 1);
+  }
+  throw StateError('No data chunk in WAV: $path');
+}
+
 /// With --dart-define=CI=true, capture tests tolerate a clean device-open
 /// failure (macOS runners without mic/TCC). Windows/Linux CI uses
 /// NITRO_VANI_NULL_AUDIO=1 instead, where capture always succeeds.
@@ -557,6 +596,67 @@ void main() {
     vani.speech.unloadModel();
   });
 
+  // Real end-to-end LIVE whisper + the anti-jank guarantee. Feeds a real speech
+  // WAV through the streaming path in 100 ms chunks and asserts:
+  //   1. feedAudio() returns promptly on EVERY chunk — inference runs on the
+  //      background worker, never on the calling isolate (no main-thread jank).
+  //      A tiny-model whisper pass is hundreds of ms; if feedAudio ran it
+  //      synchronously (the old bug) the per-feed time would blow past 100 ms.
+  //   2. segments stream while feeding and the final transcript has real words.
+  // Provision like the one-shot whisper test (MODEL_PATH + SPEECH_PATH).
+  test('whisper live transcription streams without blocking the caller',
+      () async {
+    const modelPath = String.fromEnvironment('MODEL_PATH');
+    const speechPath = String.fromEnvironment('SPEECH_PATH');
+    if (modelPath.isEmpty || speechPath.isEmpty) return;
+    expect(File(modelPath).existsSync(), isTrue, reason: 'model at $modelPath');
+    expect(File(speechPath).existsSync(), isTrue, reason: 'speech at $speechPath');
+
+    bool loaded;
+    try {
+      loaded = await vani.speech.loadModel(modelPath);
+    } catch (_) {
+      return; // non-whisper build rejects the real model — nothing to assert
+    }
+    expect(loaded, isTrue);
+
+    final (pcm, rate) = readWavPcm(speechPath);
+    final segments = <TranscriptSegment>[];
+    final sub = vani.speech.liveSegments.listen(segments.add);
+
+    vani.speech.startLiveTranscription(rate, 'en');
+    final step = (rate ~/ 10) * 2; // 100 ms of int16 mono, in bytes
+    var maxFeedMicros = 0;
+    for (var i = 0; i < pcm.length; i += step) {
+      final chunk = Uint8List.sublistView(pcm, i, math.min(i + step, pcm.length));
+      final sw = Stopwatch()..start();
+      vani.speech.feedAudio(chunk);
+      sw.stop();
+      maxFeedMicros = math.max(maxFeedMicros, sw.elapsedMicroseconds);
+      // Pace like a real mic; also lets the worker interleave inference.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final transcript = await vani.speech.stopLiveTranscription();
+    await sub.cancel();
+
+    expect(maxFeedMicros, lessThan(100000), // 100 ms ceiling (~1000x headroom)
+        reason: 'feedAudio blocked on inference (main-thread jank): '
+            '${maxFeedMicros}us on the slowest chunk');
+    expect(segments, isNotEmpty, reason: 'segments must stream while feeding');
+    expect(segments.any((s) => s.isFinal), isTrue,
+        reason: 'the live stream must emit finalized segments');
+    expect(transcript.fullText.trim(), isNotEmpty,
+        reason: 'live whisper must produce real recognized words');
+    expect(transcript.segments, isNotEmpty);
+    // Per-segment inference timing must round-trip and be real (whisper spends
+    // measurable time recognizing each utterance).
+    expect(transcript.segments.every((s) => s.inferenceMs >= 0), isTrue);
+    expect(transcript.segments.any((s) => s.inferenceMs > 0), isTrue,
+        reason: 'whisper inference time must be recorded per segment');
+
+    vani.speech.unloadModel();
+  });
+
   test('transcribe requires a loaded model', () async {
     if (vani.speech.isModelLoaded) vani.speech.unloadModel();
     final path = tmpPath('needs_model.wav');
@@ -670,6 +770,23 @@ void main() {
         reason: 'the stream must stop the live session on completion');
     expect(segments.where((s) => s.isFinal), isNotEmpty);
 
+    vani.speech.unloadModel();
+  });
+
+  test('rapid live start/stop cycles are safe (worker lifecycle)', () async {
+    if (!await loadReferenceEngine()) return; // whisper build — skip
+    // Each session spawns a background inference worker; each stop joins it.
+    // Cycling many times exercises the spawn/join machinery the destructor
+    // also relies on — a leaked/double-joined thread would hang or crash here.
+    for (var i = 0; i < 8; i++) {
+      vani.speech.startLiveTranscription(16000, 'auto');
+      expect(vani.speech.isTranscribing, isTrue);
+      vani.speech.feedAudio(sinePcm(ms: 120, amplitude: 0.4));
+      final t = await vani.speech.stopLiveTranscription();
+      expect(vani.speech.isTranscribing, isFalse,
+          reason: 'stop must fully tear the session down before resolving');
+      expect(t.durationMs, greaterThanOrEqualTo(0));
+    }
     vani.speech.unloadModel();
   });
 
