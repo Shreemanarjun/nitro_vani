@@ -483,6 +483,34 @@ void main() {
     expect(peakBand, inInclusiveRange(5, 10));
   });
 
+  test('replay completes a 2 s file in real time (no stalling)', () async {
+    final path = tmpPath('gapless.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 2000, amplitude: 0.3));
+    await vani.processor.wavWriterFinalize(handle);
+
+    try {
+      await vani.audio.startReplay(path);
+    } catch (_) {
+      File(path).deleteSync();
+      return; // no output device and no null fallback
+    }
+    final stopwatch = Stopwatch()..start();
+    while (vani.audio.isReplaying &&
+        stopwatch.elapsed < const Duration(seconds: 6)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    stopwatch.stop();
+
+    expect(vani.audio.isReplaying, isFalse,
+        reason: 'playback must complete on its own');
+    expect(stopwatch.elapsedMilliseconds, lessThan(3800),
+        reason: 'a stalling buffer pipeline stretches wall-clock playback');
+    expect(stopwatch.elapsedMilliseconds, greaterThan(1500),
+        reason: 'teardown must not chop the tail of the file');
+    File(path).deleteSync();
+  });
+
   test('mid-capture stream unsubscribe is safe', () async {
     if (!await startCaptureOrSkip(16000)) return;
     final sub = vani.audio.pcmStream.listen((_) {});

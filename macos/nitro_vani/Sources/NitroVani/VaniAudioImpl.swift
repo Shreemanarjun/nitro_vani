@@ -60,10 +60,12 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
     private let replayPumpQueue = DispatchQueue(label: "dev.shreeman.nitro_vani.replay")
     private var currentPumpContext: ReplayPumpContext?
 
-    // Playback position in file frames — written from the pump queue and the
-    // seek path, read by the sync getter from any thread.
+    // Playback position = replayBaseFrame (start/seek target) + the player
+    // node's own sample clock. Completion counting is NOT used for position —
+    // completions can arrive late and are now consumption-based.
     private let positionLock = NSLock()
-    private var replayCurrentFrame: Int64 = 0
+    private var replayBaseFrame: Int64 = 0
+    private var replayLastKnownFrame: Int64 = 0
     private var replayFileSampleRate: Double = 0
 
     private let _pcmSubject = PassthroughSubject<PcmChunk, Never>()
@@ -126,7 +128,12 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         guard _isReplaying, replayFileSampleRate > 0 else { return 0 }
         positionLock.lock()
         defer { positionLock.unlock() }
-        return Int64(Double(replayCurrentFrame) / replayFileSampleRate * 1000)
+        if let player = playerNode,
+           let nodeTime = player.lastRenderTime,
+           let playerTime = player.playerTime(forNodeTime: nodeTime) {
+            replayLastKnownFrame = replayBaseFrame + playerTime.sampleTime
+        }
+        return Int64(Double(replayLastKnownFrame) / replayFileSampleRate * 1000)
     }
 
     public var pcmStream: AnyPublisher<PcmChunk, Never> {
@@ -152,6 +159,7 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         defer { stateLock.unlock() }
         replaySpeedValue = min(max(speed, 0.5), 2.0)
         timePitchNode?.rate = Float(replaySpeedValue)
+        timePitchNode?.bypass = abs(replaySpeedValue - 1.0) < 0.01
     }
 
     public func setReplayVolume(volume: Double) {
@@ -391,6 +399,7 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         let player = AVAudioPlayerNode()
         let timePitch = AVAudioUnitTimePitch()
         timePitch.rate = Float(replaySpeedValue)
+        timePitch.bypass = abs(replaySpeedValue - 1.0) < 0.01
         player.volume = Float(replayVolumeValue)
         engine.attach(player)
         engine.attach(timePitch)
@@ -420,7 +429,8 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         _isReplayPaused = false
         _isReplaying = true
         positionLock.lock()
-        replayCurrentFrame = 0
+        replayBaseFrame = 0
+        replayLastKnownFrame = 0
         replayFileSampleRate = format.sampleRate
         positionLock.unlock()
         player.play()
@@ -441,21 +451,28 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         )
         currentPumpContext = context
         replayPumpQueue.async {
-            self.pumpNextReplayBuffer(context)
-            self.pumpNextReplayBuffer(context)
+            for _ in 0..<ReplayPumpContext.queueDepth {
+                self.pumpNextReplayBuffer(context)
+            }
         }
     }
 
     /// Immutable per-session pump inputs.
     private final class ReplayPumpContext {
+        /// ~1 s of pre-rolled audio at 16 kHz (4 × 4096 frames) — late
+        /// completions must never be able to drain the queue.
+        static let queueDepth = 4
+
         let sessionId: UUID
         let audioFile: AVAudioFile
         let player: AVAudioPlayerNode
         let converter: AVAudioConverter?
         let outFormat: AVAudioFormat?
         let fileSampleRate: Int64
-        var outstanding = 0 // buffers scheduled but not yet played (pump queue only)
+        var outstanding = 0 // buffers scheduled, not yet consumed (pump queue only)
         var reachedEnd = false // pump queue only
+        var framesScheduled: Int64 = 0 // pump queue only
+        var endWatchTicks = 0 // pump queue only
 
         init(
             sessionId: UUID, audioFile: AVAudioFile, player: AVAudioPlayerNode,
@@ -493,17 +510,13 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         }
 
         context.outstanding += 1
+        context.framesScheduled += Int64(buffer.frameLength)
         context.player.scheduleBuffer(
-            buffer, completionCallbackType: .dataPlayedBack
+            buffer, completionCallbackType: .dataConsumed
         ) { [weak self] _ in
             self?.replayPumpQueue.async {
                 guard let self else { return }
                 context.outstanding -= 1
-                if self.currentPlaybackSessionId == context.sessionId {
-                    self.positionLock.lock()
-                    self.replayCurrentFrame += Int64(buffer.frameLength)
-                    self.positionLock.unlock()
-                }
                 if self._isReplaying,
                    self.currentPlaybackSessionId == context.sessionId,
                    !self._isReplayPaused,
@@ -522,10 +535,32 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         }
     }
 
-    /// Runs on replayPumpQueue only. Tears the session down once the file is
-    /// fully read AND every scheduled buffer has finished playing.
+    /// Runs on replayPumpQueue only. Once the file is fully read and every
+    /// buffer consumed, waits for the player clock to reach the scheduled
+    /// total (consumption runs ~1 s ahead of the speaker) before teardown.
     private func finishReplayIfDrained(_ context: ReplayPumpContext) {
         guard context.reachedEnd, context.outstanding <= 0 else { return }
+
+        let playedFrames: Int64
+        if let nodeTime = context.player.lastRenderTime,
+           let playerTime = context.player.playerTime(forNodeTime: nodeTime) {
+            playedFrames = playerTime.sampleTime
+        } else {
+            playedFrames = context.framesScheduled
+        }
+        context.endWatchTicks += 1
+        // 100 ms polls; cap prevents a paused-at-EOF session from spinning
+        // forever (stop/seek still tear it down via their own paths).
+        if playedFrames < context.framesScheduled && context.endWatchTicks < 150 {
+            replayPumpQueue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+                [weak self] in
+                guard let self,
+                      self.currentPlaybackSessionId == context.sessionId
+                else { return }
+                self.finishReplayIfDrained(context)
+            }
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.stateLock.lock()
@@ -576,7 +611,8 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         )
         currentPumpContext = newContext
         positionLock.lock()
-        replayCurrentFrame = Int64(frame)
+        replayBaseFrame = Int64(frame)
+        replayLastKnownFrame = Int64(frame)
         positionLock.unlock()
 
         let wasPaused = _isReplayPaused
