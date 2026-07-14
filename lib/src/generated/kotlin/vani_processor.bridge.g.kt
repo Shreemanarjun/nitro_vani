@@ -435,6 +435,10 @@ interface HybridVaniProcessorSpec {
     fun computeLevels(pcm: java.nio.ByteBuffer): LevelInfo
     // source: vani_processor.native.dart:54
     fun resamplePcm16(pcm: java.nio.ByteBuffer, fromRate: Long, toRate: Long): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:60
+    fun computeSpectrum(pcm: java.nio.ByteBuffer, fftSize: Long): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:66
+    fun detectSpeech(pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer
 }
 
 @Keep
@@ -559,5 +563,15 @@ object VaniProcessorJniBridge {
     @JvmStatic fun resamplePcm16_call(instanceId: Long, pcm: java.nio.ByteBuffer, fromRate: Long, toRate: Long): java.nio.ByteBuffer {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
         return impl.resamplePcm16(pcm, fromRate, toRate)
+    }
+    // source: vani_processor.native.dart:60
+    @JvmStatic fun computeSpectrum_call(instanceId: Long, pcm: java.nio.ByteBuffer, fftSize: Long): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.computeSpectrum(pcm, fftSize)
+    }
+    // source: vani_processor.native.dart:66
+    @JvmStatic fun detectSpeech_call(instanceId: Long, pcm: java.nio.ByteBuffer, sampleRate: Long, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        return impl.detectSpeech(pcm, sampleRate, windowMs, thresholdDb)
     }
 }

@@ -83,6 +83,18 @@ public:
         throw std::runtime_error("Not implemented: resamplePcm16");
         // return { nullptr, 0 };
     }
+
+    NitroCppBuffer computeSpectrum(const uint8_t* pcm, size_t pcm_length, int64_t fftSize) override {
+        // TODO: implement computeSpectrum
+        throw std::runtime_error("Not implemented: computeSpectrum");
+        // return { nullptr, 0 };
+    }
+
+    NitroCppBuffer detectSpeech(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb) override {
+        // TODO: implement detectSpeech
+        throw std::runtime_error("Not implemented: detectSpeech");
+        // return { nullptr, 0 };
+    }
 };
 
 // ── Registration ─────────────────────────────────────────────────────────────

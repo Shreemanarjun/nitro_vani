@@ -82,6 +82,12 @@ public:
         throw std::runtime_error("Not implemented: resumeReplay");
     }
 
+    void seekReplay(int64_t positionMs, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: seekReplay");
+    }
+
     // ── Properties ───────────────────────────────────────────────────────────
 
     bool get_isCapturing() const override {
@@ -92,6 +98,11 @@ public:
     bool get_isReplaying() const override {
         // TODO: implement get_isReplaying
         throw std::runtime_error("Not implemented: get_isReplaying");
+    }
+
+    int64_t get_replayPositionMs() const override {
+        // TODO: implement get_replayPositionMs
+        throw std::runtime_error("Not implemented: get_replayPositionMs");
     }
 
     // ── Streams ──────────────────────────────────────────────────────────────

@@ -481,8 +481,11 @@ public protocol HybridVaniAudioProtocol: AnyObject {
     func pauseReplay() -> Void
     // source: vani_audio.native.dart:62
     func resumeReplay() -> Void
+    // source: vani_audio.native.dart:67
+    func seekReplay(positionMs: Int64) async throws -> Void
     var isCapturing: Bool { get }
     var isReplaying: Bool { get }
+    var replayPositionMs: Int64 { get }
     var pcmStream: AnyPublisher<PcmChunk, Never> { get }
     var replayStream: AnyPublisher<PcmChunk, Never> { get }
 }
@@ -648,6 +651,36 @@ public func _vani_audio_call_resumeReplay() -> Void {
     VaniAudioRegistry.impl?.resumeReplay()
 }
 
+// source: vani_audio.native.dart:67
+@_cdecl("_vani_audio_call_seekReplay")
+public func _vani_audio_call_seekReplay(_ positionMs: Int64, _ errPtr: Int64, _ dartPort: Int64) {
+    let _errPtr = UnsafeMutablePointer<NitroError>(bitPattern: UInt(bitPattern: Int(errPtr)))
+    guard let impl = VaniAudioRegistry.impl else {
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
+        return
+    }
+    Task.detached {
+        do {
+        try await impl.seekReplay(positionMs: positionMs)
+        var _null = Dart_CObject()
+        _null.type = Dart_CObject_kNull
+        Dart_PostCObject_DL(dartPort, &_null)
+        } catch {
+            if let _errPtr = _errPtr {
+                let _nsErr = error as NSError
+                _errPtr.pointee.hasError = 1
+                _errPtr.pointee.name = UnsafePointer(strdup(_nsErr.domain))
+                _errPtr.pointee.message = UnsafePointer(strdup(_nsErr.localizedDescription))
+            }
+            var _null = Dart_CObject()
+            _null.type = Dart_CObject_kNull
+            Dart_PostCObject_DL(dartPort, &_null)
+        }
+    }
+}
+
 @_cdecl("_vani_audio_call_get_isCapturing")
 public func _vani_audio_call_get_isCapturing() -> Int8 {
     return VaniAudioRegistry.impl?.isCapturing == true ? 1 : 0
@@ -656,6 +689,11 @@ public func _vani_audio_call_get_isCapturing() -> Int8 {
 @_cdecl("_vani_audio_call_get_isReplaying")
 public func _vani_audio_call_get_isReplaying() -> Int8 {
     return VaniAudioRegistry.impl?.isReplaying == true ? 1 : 0
+}
+
+@_cdecl("_vani_audio_call_get_replayPositionMs")
+public func _vani_audio_call_get_replayPositionMs() -> Int64 {
+    return VaniAudioRegistry.impl?.replayPositionMs ?? 0
 }
 
 @_cdecl("_vani_audio_register_pcmStream_stream")

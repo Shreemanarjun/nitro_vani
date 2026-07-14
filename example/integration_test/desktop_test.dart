@@ -202,6 +202,66 @@ void main() {
     expect(same, equals(pcm));
   });
 
+  test('computeSpectrum peaks at the sine frequency', () async {
+    // 440 Hz @ 16 kHz, fftSize 1024 → bin 440*1024/16000 ≈ 28.2.
+    final spectrum =
+        vani.processor.computeSpectrum(sinePcm(amplitude: 0.5), 1024);
+    expect(spectrum.length, 512);
+    var peakBin = 0;
+    for (var i = 1; i < spectrum.length; i++) {
+      if (spectrum[i] > spectrum[peakBin]) peakBin = i;
+    }
+    expect(peakBin, inInclusiveRange(27, 30));
+    expect(spectrum[peakBin], closeTo(0.5, 0.1));
+    expect(() => vani.processor.computeSpectrum(sinePcm(), 1000),
+        throwsA(anything)); // not a power of two
+  });
+
+  test('detectSpeech separates tone from silence', () async {
+    final tone = sinePcm(ms: 500, amplitude: 0.5);
+    final silence = Uint8List(tone.length);
+    final pcm = Uint8List(tone.length * 2)
+      ..setRange(0, tone.length, tone)
+      ..setRange(tone.length, tone.length * 2, silence);
+
+    final flags = vani.processor.detectSpeech(pcm, 16000, 20, -45.0);
+    expect(flags.length, 50); // 1000 ms / 20 ms
+    final firstHalfSpeech =
+        flags.sublist(0, 25).where((f) => f != 0).length;
+    final secondHalfSpeech =
+        flags.sublist(25).where((f) => f != 0).length;
+    expect(firstHalfSpeech, greaterThanOrEqualTo(23));
+    expect(secondHalfSpeech, lessThanOrEqualTo(2));
+  });
+
+  test('seekReplay jumps the playback position', () async {
+    expect(vani.audio.replayPositionMs, 0);
+
+    final path = tmpPath('seek.wav');
+    final handle = vani.processor.wavWriterOpen(path, 16000, 1);
+    vani.processor.wavWriterAppend(handle, sinePcm(ms: 3000, amplitude: 0.3));
+    await vani.processor.wavWriterFinalize(handle);
+
+    try {
+      await vani.audio.startReplay(path);
+    } catch (_) {
+      expect(vani.audio.isReplaying, isFalse);
+      File(path).deleteSync();
+      return;
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await vani.audio.seekReplay(2000);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final position = vani.audio.replayPositionMs;
+    expect(position, greaterThanOrEqualTo(1800),
+        reason: 'position must jump forward after seeking to 2000 ms');
+
+    await vani.audio.stopReplay();
+    expect(vani.audio.replayPositionMs, 0);
+    File(path).deleteSync();
+  });
+
   test('replay plays a processor-written WAV', () async {
     final path = tmpPath('replay.wav');
     final handle = vani.processor.wavWriterOpen(path, 16000, 1);

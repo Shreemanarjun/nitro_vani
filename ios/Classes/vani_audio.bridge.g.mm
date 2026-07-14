@@ -23,7 +23,7 @@ NITRO_EXPORT uint32_t vani_audio_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_audio_nitro_bridge_checksum(void) {
-    return "27772f7ecb7143e0";
+    return "abc0255a6951161b";
 }
 NITRO_EXPORT intptr_t vani_audio_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);
@@ -110,8 +110,10 @@ static jmethodID g_mid_startReplay_call = nullptr;
 static jmethodID g_mid_stopReplay_call = nullptr;
 static jmethodID g_mid_pauseReplay_call = nullptr;
 static jmethodID g_mid_resumeReplay_call = nullptr;
+static jmethodID g_mid_seekReplay_call = nullptr;
 static jmethodID g_mid_vani_audio_get_is_capturing_call = nullptr;
 static jmethodID g_mid_vani_audio_get_is_replaying_call = nullptr;
+static jmethodID g_mid_vani_audio_get_replay_position_ms_call = nullptr;
 static jmethodID g_mid_vani_audio_register_pcm_stream_stream_call = nullptr;
 static jmethodID g_mid_vani_audio_release_pcm_stream_stream_call = nullptr;
 static jmethodID g_mid_vani_audio_register_replay_stream_stream_call = nullptr;
@@ -406,6 +408,21 @@ void vani_audio_resume_replay(int64_t instanceId, NitroError* _nitro_err) {
     if (env->ExceptionCheck()) { nitro_report_jni_exception(env, env->ExceptionOccurred(), _nitro_err); }
 }
 
+void vani_audio_seek_replay(int64_t instanceId, int64_t positionMs, NitroError* _nitro_err, int64_t dart_port) {
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) { return; }
+    jmethodID methodId = g_mid_seekReplay_call;
+    if (methodId == nullptr) { LOGE("Method not found: seekReplay_call sig=(JJJJ)V"); return; }
+
+    vani_audio_clear_error();
+    if (env->PushLocalFrame(16) != 0) { return; }
+    env->CallStaticVoidMethod(g_bridgeClass, methodId, (jlong)instanceId, positionMs, (jlong)(uintptr_t)_nitro_err, (jlong)dart_port);
+    if (env->ExceptionCheck()) {
+        nitro_report_jni_exception(env, env->ExceptionOccurred(), nullptr);
+    }
+    env->PopLocalFrame(nullptr);
+}
+
 int8_t vani_audio_get_is_capturing(int64_t instanceId, NitroError* _nitro_err) {
     if (_nitro_err) { _nitro_err->hasError = 0; }
     JNIEnv* env = GetEnv();
@@ -426,6 +443,18 @@ int8_t vani_audio_get_is_replaying(int64_t instanceId, NitroError* _nitro_err) {
     if (methodId == nullptr) { LOGE("Method not found: vani_audio_get_is_replaying_call sig=(J)Z"); return false; }
     if (env->PushLocalFrame(8) != 0) { return false; }
     bool res = env->CallStaticBooleanMethod(g_bridgeClass, methodId, (jlong)instanceId);
+    env->PopLocalFrame(nullptr);
+    return res;
+}
+
+int64_t vani_audio_get_replay_position_ms(int64_t instanceId, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    JNIEnv* env = GetEnv();
+    if (env == nullptr) { return 0; }
+    jmethodID methodId = g_mid_vani_audio_get_replay_position_ms_call;
+    if (methodId == nullptr) { LOGE("Method not found: vani_audio_get_replay_position_ms_call sig=(J)J"); return 0; }
+    if (env->PushLocalFrame(8) != 0) { return 0; }
+    int64_t res = (int64_t)env->CallStaticLongMethod(g_bridgeClass, methodId, (jlong)instanceId);
     env->PopLocalFrame(nullptr);
     return res;
 }
@@ -563,10 +592,14 @@ JNIEXPORT void JNICALL Java_nitro_vani_1audio_1module_VaniAudioJniBridge_initial
         if (!g_mid_pauseReplay_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: pauseReplay_call sig=(J)V"); }
         g_mid_resumeReplay_call = env->GetStaticMethodID(g_bridgeClass, "resumeReplay_call", "(J)V");
         if (!g_mid_resumeReplay_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: resumeReplay_call sig=(J)V"); }
+        g_mid_seekReplay_call = env->GetStaticMethodID(g_bridgeClass, "seekReplay_call", "(JJJJ)V");
+        if (!g_mid_seekReplay_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: seekReplay_call sig=(JJJJ)V"); }
         g_mid_vani_audio_get_is_capturing_call = env->GetStaticMethodID(g_bridgeClass, "vani_audio_get_is_capturing_call", "(J)Z");
         if (!g_mid_vani_audio_get_is_capturing_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: vani_audio_get_is_capturing_call sig=(J)Z"); }
         g_mid_vani_audio_get_is_replaying_call = env->GetStaticMethodID(g_bridgeClass, "vani_audio_get_is_replaying_call", "(J)Z");
         if (!g_mid_vani_audio_get_is_replaying_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: vani_audio_get_is_replaying_call sig=(J)Z"); }
+        g_mid_vani_audio_get_replay_position_ms_call = env->GetStaticMethodID(g_bridgeClass, "vani_audio_get_replay_position_ms_call", "(J)J");
+        if (!g_mid_vani_audio_get_replay_position_ms_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: vani_audio_get_replay_position_ms_call sig=(J)J"); }
         g_mid_vani_audio_register_pcm_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "vani_audio_register_pcm_stream_stream_call", "(JJ)V");
         if (!g_mid_vani_audio_register_pcm_stream_stream_call && env->ExceptionCheck()) { env->ExceptionClear(); LOGE("Method not found: vani_audio_register_pcm_stream_stream_call sig=(JJ)V"); }
         g_mid_vani_audio_release_pcm_stream_stream_call = env->GetStaticMethodID(g_bridgeClass, "vani_audio_release_pcm_stream_stream_call", "(J)V");
@@ -827,6 +860,12 @@ void vani_audio_resume_replay(int64_t instanceId, NitroError* _nitro_err) {
 #endif
 }
 
+extern void _vani_audio_call_seekReplay(int64_t positionMs, int64_t err_ptr, int64_t dart_port);
+void vani_audio_seek_replay(int64_t instanceId, int64_t positionMs, NitroError* _nitro_err, int64_t dart_port) {
+    vani_audio_clear_error();
+    _vani_audio_call_seekReplay(positionMs, (int64_t)(uintptr_t)_nitro_err, dart_port);
+}
+
 extern int8_t _vani_audio_call_get_isCapturing(void);
 int8_t vani_audio_get_is_capturing(int64_t instanceId, NitroError* _nitro_err) {
     if (_nitro_err) { _nitro_err->hasError = 0; }
@@ -837,6 +876,12 @@ extern int8_t _vani_audio_call_get_isReplaying(void);
 int8_t vani_audio_get_is_replaying(int64_t instanceId, NitroError* _nitro_err) {
     if (_nitro_err) { _nitro_err->hasError = 0; }
     return _vani_audio_call_get_isReplaying();
+}
+
+extern int64_t _vani_audio_call_get_replayPositionMs(void);
+int64_t vani_audio_get_replay_position_ms(int64_t instanceId, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    return _vani_audio_call_get_replayPositionMs();
 }
 
 bool _emit_pcmStream_to_dart(int64_t dartPort, void* item) {
@@ -1090,6 +1135,27 @@ void vani_audio_resume_replay(int64_t instanceId, NitroError* _nitro_err) {
     }
 }
 
+void vani_audio_seek_replay(int64_t instanceId, int64_t positionMs, NitroError* _nitro_err, int64_t dart_port) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    if (!g_impl) {
+        _nitro_desktop_err(_nitro_err, "NotInitialized", "No C++ implementation registered.");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+        return;
+    }
+    try {
+        g_impl->seekReplay(positionMs, _nitro_err, dart_port);
+    } catch (const std::exception& e) {
+        _nitro_desktop_err(_nitro_err, "CppException", e.what());
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    } catch (...) {
+        _nitro_desktop_err(_nitro_err, "CppException", "Unknown C++ exception");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    }
+}
+
 int8_t vani_audio_get_is_capturing(int64_t instanceId, NitroError* _nitro_err) {
     vani_audio_clear_error();
     if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
@@ -1111,6 +1177,18 @@ int8_t vani_audio_get_is_replaying(int64_t instanceId, NitroError* _nitro_err) {
     } catch (const std::exception& e) {
         _nitro_desktop_err(_nitro_err, "CppException", e.what());
         return false;
+    }
+}
+
+int64_t vani_audio_get_replay_position_ms(int64_t instanceId, NitroError* _nitro_err) {
+    vani_audio_clear_error();
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    if (!g_impl) { _nitro_desktop_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_audio_register_impl() first."); return 0; }
+    try {
+        return g_impl->get_replayPositionMs();
+    } catch (const std::exception& e) {
+        _nitro_desktop_err(_nitro_err, "CppException", e.what());
+        return 0;
     }
 }
 

@@ -370,8 +370,11 @@ interface HybridVaniAudioSpec {
     fun pauseReplay(): Unit
     // source: vani_audio.native.dart:62
     fun resumeReplay(): Unit
+    // source: vani_audio.native.dart:67
+    suspend fun seekReplay(positionMs: Long): Unit
     val isCapturing: Boolean
     val isReplaying: Boolean
+    val replayPositionMs: Long
     val pcmStream: Flow<PcmChunk>
     val replayStream: Flow<PcmChunk>
 }
@@ -533,6 +536,23 @@ object VaniAudioJniBridge {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniAudio instance $instanceId not registered")
         impl.resumeReplay()
     }
+    // source: vani_audio.native.dart:67
+    @JvmStatic fun seekReplay_call(instanceId: Long, positionMs: Long, errPtr: Long, dartPort: Long) {
+        val impl = _implementations[instanceId] ?: run {
+            reportNativeAsyncError(errPtr, "IllegalStateException", "No implementation registered for instance")
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            try {
+            runBlocking { impl.seekReplay(positionMs) }
+            postNullToPort(dartPort)
+            } catch (e: Throwable) {
+                reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
+                postNullToPort(dartPort)
+            }
+        }
+    }
     @JvmStatic fun vani_audio_get_is_capturing_call(instanceId: Long): Boolean {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniAudio instance $instanceId not registered")
         return impl.isCapturing
@@ -540,6 +560,10 @@ object VaniAudioJniBridge {
     @JvmStatic fun vani_audio_get_is_replaying_call(instanceId: Long): Boolean {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniAudio instance $instanceId not registered")
         return impl.isReplaying
+    }
+    @JvmStatic fun vani_audio_get_replay_position_ms_call(instanceId: Long): Long {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniAudio instance $instanceId not registered")
+        return impl.replayPositionMs
     }
     private val _streamJobs = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, kotlinx.coroutines.Job>()
 

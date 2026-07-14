@@ -19,6 +19,8 @@ class MockVaniProcessor : public HybridVaniProcessor {
     MOCK_METHOD(NitroCppBuffer, wavReadPcm, (const std::string& path), (override));
     MOCK_METHOD(NitroCppBuffer, computeLevels, (const uint8_t* pcm, size_t pcm_length), (override));
     MOCK_METHOD(NitroCppBuffer, resamplePcm16, (const uint8_t* pcm, size_t pcm_length, int64_t fromRate, int64_t toRate), (override));
+    MOCK_METHOD(NitroCppBuffer, computeSpectrum, (const uint8_t* pcm, size_t pcm_length, int64_t fftSize), (override));
+    MOCK_METHOD(NitroCppBuffer, detectSpeech, (const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb), (override));
 };
 
 #endif // VANI_PROCESSOR_MOCK_G_H

@@ -61,6 +61,8 @@ NITRO_EXPORT void* vani_processor_wav_info(int64_t instanceId, const char* path,
 NITRO_EXPORT uint8_t* vani_processor_wav_read_pcm(int64_t instanceId, const char* path, NitroError* _nitro_err);
 NITRO_EXPORT void* vani_processor_compute_levels(int64_t instanceId, uint8_t* pcm, size_t pcm_length, NitroError* _nitro_err);
 NITRO_EXPORT uint8_t* vani_processor_resample_pcm16(int64_t instanceId, uint8_t* pcm, size_t pcm_length, int64_t fromRate, int64_t toRate, NitroError* _nitro_err);
+NITRO_EXPORT uint8_t* vani_processor_compute_spectrum(int64_t instanceId, uint8_t* pcm, size_t pcm_length, int64_t fftSize, NitroError* _nitro_err);
+NITRO_EXPORT uint8_t* vani_processor_detect_speech(int64_t instanceId, uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb, NitroError* _nitro_err);
 
 #ifdef __cplusplus
 }

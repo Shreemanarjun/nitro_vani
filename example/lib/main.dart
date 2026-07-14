@@ -6,6 +6,7 @@ import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:signals_flutter/signals_flutter.dart';
 
 import 'vani_controller.dart';
+import 'widgets/waveform.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -355,27 +356,72 @@ class _CaptureCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    // Live level meter (RMS + peak from the C++ processor)
+                    const SizedBox(height: 12),
+                    // Live visuals — all levels come from the shared C++
+                    // processor (computeLevels); the scope shows raw PCM.
                     Watch((context) {
-                      final rms = ctrl.rmsLevel.value.clamp(0.0, 1.0);
-                      final peak = ctrl.peakLevel.value.clamp(0.0, 1.0);
+                      final elapsed = ctrl.recordingSeconds.value;
+                      final minutes = (elapsed ~/ 60).toString();
+                      final seconds =
+                          (elapsed % 60).toStringAsFixed(1).padLeft(4, '0');
+                      final speech = ctrl.isSpeechActive.value;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          LinearProgressIndicator(
-                            value: rms,
-                            minHeight: 6,
-                            backgroundColor: Colors.grey.shade200,
-                            color: rms > 0.7 ? Colors.red : Colors.green,
+                          ScopeView(samples: ctrl.scopeSamples.value),
+                          const SizedBox(height: 8),
+                          SpectrumView(bins: ctrl.spectrumBins.value),
+                          const SizedBox(height: 8),
+                          // Bars tinted by the energy VAD: grey = silence.
+                          WaveformBarsView(
+                            levels: ctrl.levelHistory.value,
+                            speechFlags: ctrl.speechHistory.value,
+                            paused: paused,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'RMS ${(rms * 100).toStringAsFixed(0)}%  ·  Peak ${(peak * 100).toStringAsFixed(0)}%',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.grey,
-                            ),
+                          const SizedBox(height: 8),
+                          DbMeter(
+                            rms: ctrl.rmsLevel.value,
+                            peak: ctrl.peakLevel.value,
+                            peakHold: ctrl.peakHold.value,
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Text(
+                                '⏱ $minutes:$seconds',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                              const Spacer(),
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 150),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: speech
+                                      ? Colors.green.withValues(alpha: 0.15)
+                                      : Colors.grey.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  speech ? '● Speech' : '○ Silence',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: speech
+                                        ? Colors.green.shade700
+                                        : Colors.grey,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       );
@@ -501,34 +547,83 @@ class _RecordingsCard extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
+                      // Player: scrubbable waveform (tap/drag to seek) with
+                      // VAD tint — grey buckets are silence. Envelope + VAD
+                      // come from the C++ processor; position from the
+                      // native replayPositionMs getter.
+                      Watch(
+                        (context) => ReplayWaveformView(
+                          envelope: ctrl.replayEnvelope.value,
+                          speechFlags: ctrl.replaySpeechFlags.value,
+                          progress: ctrl.replayProgress.value,
+                          onSeek: ctrl.seekReplayToFraction,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Watch((context) {
+                        String fmt(int ms) {
+                          final s = ms ~/ 1000;
+                          final tenths = (ms % 1000) ~/ 100;
+                          return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}.$tenths';
+                        }
+
+                        return Row(
+                          children: [
+                            Text(
+                              fmt(ctrl.replayPositionMs.value),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              fmt(ctrl.replayDurationMs.value),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.grey.shade600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      }),
+                      const SizedBox(height: 4),
                       Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: isPaused
-                                  ? ctrl.resumeReplay
-                                  : ctrl.pauseReplay,
-                              icon: Icon(
-                                isPaused ? Icons.play_arrow : Icons.pause,
-                                size: 16,
-                              ),
-                              label: Text(isPaused ? 'Resume' : 'Pause'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                            ),
+                          IconButton(
+                            onPressed: () => ctrl.skipReplay(-5000),
+                            icon: const Icon(Icons.replay_5),
+                            tooltip: 'Back 5 s',
+                            visualDensity: VisualDensity.compact,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: ctrl.stopReplay,
-                              icon: const Icon(Icons.stop, size: 16),
-                              label: const Text('Stop'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: Colors.red,
-                                visualDensity: VisualDensity.compact,
-                              ),
+                          const SizedBox(width: 4),
+                          IconButton.filled(
+                            onPressed: isPaused
+                                ? ctrl.resumeReplay
+                                : ctrl.pauseReplay,
+                            icon: Icon(
+                              isPaused ? Icons.play_arrow : Icons.pause,
                             ),
+                            tooltip: isPaused ? 'Resume' : 'Pause',
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            onPressed: ctrl.stopReplay,
+                            icon: const Icon(Icons.stop),
+                            tooltip: 'Stop',
+                            color: Colors.red,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            onPressed: () => ctrl.skipReplay(5000),
+                            icon: const Icon(Icons.forward_5),
+                            tooltip: 'Forward 5 s',
+                            visualDensity: VisualDensity.compact,
                           ),
                         ],
                       ),

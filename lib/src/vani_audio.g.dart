@@ -192,7 +192,7 @@ class _VaniAudioImpl extends VaniAudio {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_audio',
-      '27772f7ecb7143e0',
+      'abc0255a6951161b',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_audio_nitro_bridge_checksum',
@@ -273,6 +273,12 @@ class _VaniAudioImpl extends VaniAudio {
             'vani_audio_resume_replay',
           )
           .asFunction<void Function(int, Pointer<NitroErrorFfi>)>(isLeaf: true);
+  late final void Function(int, int, Pointer<NitroErrorFfi>, int)
+  _seekReplayPtr = _dylib
+      .lookupFunction<
+        Void Function(Int64, Int64, Pointer<NitroErrorFfi>, Int64),
+        void Function(int, int, Pointer<NitroErrorFfi>, int)
+      >('vani_audio_seek_replay');
   late final bool Function(int, Pointer<NitroErrorFfi>) _getIsCapturingPtr =
       _dylib
           .lookup<NativeFunction<Bool Function(Int64, Pointer<NitroErrorFfi>)>>(
@@ -285,6 +291,12 @@ class _VaniAudioImpl extends VaniAudio {
             'vani_audio_get_is_replaying',
           )
           .asFunction<bool Function(int, Pointer<NitroErrorFfi>)>(isLeaf: true);
+  late final int Function(int, Pointer<NitroErrorFfi>)
+  _getReplayPositionMsPtr = _dylib
+      .lookup<NativeFunction<Int64 Function(Int64, Pointer<NitroErrorFfi>)>>(
+        'vani_audio_get_replay_position_ms',
+      )
+      .asFunction<int Function(int, Pointer<NitroErrorFfi>)>(isLeaf: true);
   late final void Function(int, int) _registerPcmStreamPtr = _dylib
       .lookupFunction<Void Function(Int64, Int64), void Function(int, int)>(
         'vani_audio_register_pcm_stream_stream',
@@ -448,6 +460,23 @@ class _VaniAudioImpl extends VaniAudio {
   }
 
   @override
+  Future<void> seekReplay(int positionMs) {
+    checkDisposed();
+    final _nitroErr = calloc<NitroErrorFfi>();
+    return NitroRuntime.openNativeAsync<void>(
+      call: (port) => _seekReplayPtr(_instanceId, positionMs, _nitroErr, port),
+      unpack: (raw) {
+        NitroRuntime.throwIfOutParamErrorAndFree(
+          _nitroErr,
+          nativeFree: _nitroFree,
+        );
+        return ((_) {})(raw);
+      },
+      methodName: 'seekReplay',
+    );
+  }
+
+  @override
   bool get isCapturing {
     checkDisposed();
     return NitroRuntime.callSync(() {
@@ -465,6 +494,16 @@ class _VaniAudioImpl extends VaniAudio {
       NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
       return res;
     }, methodName: 'get isReplaying');
+  }
+
+  @override
+  int get replayPositionMs {
+    checkDisposed();
+    return NitroRuntime.callSync(() {
+      final res = _getReplayPositionMsPtr(_instanceId, _nitroErr);
+      NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
+      return res;
+    }, methodName: 'get replayPositionMs');
   }
 
   @override

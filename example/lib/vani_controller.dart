@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:path_provider/path_provider.dart';
@@ -25,6 +27,28 @@ class VaniController {
   final pcmChunksReceived = signal(0);
   final rmsLevel = signal(0.0);
   final peakLevel = signal(0.0);
+  final peakHold = signal(0.0);
+
+  /// Rolling per-chunk RMS history for the live waveform bars (newest last).
+  final levelHistory = signal<List<double>>(const []);
+
+  /// Downsampled samples (-1.0–1.0) of the latest chunk for the oscilloscope.
+  final scopeSamples = signal<List<double>>(const []);
+
+  /// Seconds of audio captured this session (from PCM byte count, not clock).
+  final recordingSeconds = signal(0.0);
+
+  /// Magnitude spectrum of the latest chunk (C++ FFT, 256 bins, 0.0–1.0).
+  final spectrumBins = signal<List<double>>(const []);
+
+  /// Per-chunk speech flags parallel to [levelHistory] (energy VAD).
+  final speechHistory = signal<List<bool>>(const []);
+
+  /// True while the latest chunk is above the speech threshold.
+  final isSpeechActive = signal(false);
+
+  /// Energy threshold for live VAD tinting, in dBFS.
+  static const double vadThresholdDb = -45.0;
 
   // --- Replay ---
   final isReplaying = signal(false);
@@ -32,6 +56,19 @@ class VaniController {
   final replayFilePath = signal<String?>(null);
   final replayChunksReceived = signal(0);
   final recordings = signal<List<File>>([]);
+
+  /// Whole-file peak envelope (0.0–1.0 per bucket) for the replay waveform.
+  final replayEnvelope = signal<List<double>>(const []);
+
+  /// Per-envelope-bucket speech flags from the C++ VAD (detectSpeech).
+  final replaySpeechFlags = signal<List<bool>>(const []);
+
+  /// Playback position, 0.0–1.0 (from the native replayPositionMs getter).
+  final replayProgress = signal(0.0);
+
+  /// Native playback position and total duration, in milliseconds.
+  final replayPositionMs = signal(0);
+  final replayDurationMs = signal(0);
 
   // --- Shared ---
   final selectedSampleRate = signal(16000);
@@ -53,12 +90,26 @@ class VaniController {
     _permSub = _vani.permission.permissionStream.listen((s) {
       permissionStatus.value = s;
     });
-    // Poll for natural replay completion (end of file).
+    // Drives the player position from the native getter and detects natural
+    // end-of-file completion.
     _replayPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (isReplaying.value && !_vani.audio.isReplaying) {
+      if (!isReplaying.value) return;
+      if (!_vani.audio.isReplaying) {
         isReplaying.value = false;
         isReplayPaused.value = false;
         replayFilePath.value = null;
+        replayProgress.value = 0.0;
+        replayPositionMs.value = 0;
+        replayDurationMs.value = 0;
+        replayEnvelope.value = const [];
+        replaySpeechFlags.value = const [];
+        return;
+      }
+      final positionMs = _vani.audio.replayPositionMs;
+      final durationMs = replayDurationMs.value;
+      replayPositionMs.value = positionMs;
+      if (durationMs > 0) {
+        replayProgress.value = (positionMs / durationMs).clamp(0.0, 1.0);
       }
     });
     _recordingsDir = await _getRecordingsDir();
@@ -125,14 +176,18 @@ class VaniController {
       }
 
       pcmChunksReceived.value = 0;
+      recordingSeconds.value = 0.0;
+      levelHistory.value = const [];
+      speechHistory.value = const [];
+      spectrumBins.value = const [];
+      peakHold.value = 0.0;
+      var capturedBytes = 0;
       _pcmSub = _vani.audio.pcmStream.listen((chunk) {
         pcmChunksReceived.value++;
-        // Shared C++ level metering drives the UI meter.
-        try {
-          final levels = _vani.processor.computeLevels(chunk.pcmData);
-          rmsLevel.value = levels.rms;
-          peakLevel.value = levels.peak;
-        } catch (_) {}
+        capturedBytes += chunk.pcmData.length;
+        recordingSeconds.value =
+            capturedBytes / (selectedSampleRate.value * 2);
+        _updateVisuals(chunk);
       });
 
       _session = await _vani.startRecording(
@@ -173,8 +228,70 @@ class VaniController {
       isCapturepaused.value = false;
       rmsLevel.value = 0.0;
       peakLevel.value = 0.0;
+      peakHold.value = 0.0;
+      scopeSamples.value = const [];
+      spectrumBins.value = const [];
+      isSpeechActive.value = false;
       isLoading.value = false;
     }
+  }
+
+  /// Feeds the level meter, rolling waveform, oscilloscope, spectrum, and
+  /// live VAD from a chunk. All the math runs in the shared C++ processor;
+  /// Dart only downsamples for the scope path.
+  void _updateVisuals(plugin.PcmChunk chunk) {
+    try {
+      final levels = _vani.processor.computeLevels(chunk.pcmData);
+      rmsLevel.value = levels.rms;
+      peakLevel.value = levels.peak;
+      // Peak-hold with gentle decay per chunk.
+      peakHold.value = math.max(levels.peak, peakHold.value * 0.95);
+
+      // Energy VAD for the live UI (same threshold as detectSpeech).
+      final rmsDb =
+          levels.rms <= 0.0001 ? -80.0 : 20 * math.log(levels.rms) / math.ln10;
+      final speech = rmsDb > vadThresholdDb;
+      isSpeechActive.value = speech;
+
+      const maxBars = 200;
+      final history = [...levelHistory.value, levels.rms];
+      final flags = [...speechHistory.value, speech];
+      final overflow = history.length - maxBars;
+      levelHistory.value =
+          overflow > 0 ? history.sublist(overflow) : history;
+      speechHistory.value = overflow > 0 ? flags.sublist(overflow) : flags;
+
+      scopeSamples.value = _downsample(chunk.pcmData, 128);
+
+      // C++ FFT over the tail of the chunk: 512-point → 256 bins.
+      final spectrum = _vani.processor.computeSpectrum(chunk.pcmData, 512);
+      spectrumBins.value = List<double>.generate(
+        spectrum.length,
+        (i) => spectrum[i].toDouble(),
+        growable: false,
+      );
+    } catch (_) {}
+  }
+
+  /// Peak-preserving downsample of 16-bit PCM into [buckets] values (-1–1).
+  static List<double> _downsample(Uint8List pcm, int buckets) {
+    final samples = pcm.buffer.asInt16List(
+      pcm.offsetInBytes,
+      pcm.lengthInBytes ~/ 2,
+    );
+    if (samples.isEmpty) return const [];
+    final out = List<double>.filled(math.min(buckets, samples.length), 0);
+    final step = samples.length / out.length;
+    for (var i = 0; i < out.length; i++) {
+      final start = (i * step).floor();
+      final end = math.min(((i + 1) * step).ceil(), samples.length);
+      var extreme = 0;
+      for (var j = start; j < end; j++) {
+        if (samples[j].abs() > extreme.abs()) extreme = samples[j];
+      }
+      out[i] = extreme / 32768.0;
+    }
+    return out;
   }
 
   void pauseCapture() {
@@ -195,6 +312,11 @@ class VaniController {
     try {
       final info = _vani.processor.wavInfo(filePath);
       replayChunksReceived.value = 0;
+      replayProgress.value = 0.0;
+      replayPositionMs.value = 0;
+      replayDurationMs.value = info.durationMs;
+      _buildWaveformData(filePath, info.sampleRate);
+
       _replaySub = _vani.audio.replayStream.listen((chunk) {
         replayChunksReceived.value++;
       });
@@ -226,6 +348,67 @@ class VaniController {
     isReplaying.value = false;
     isReplayPaused.value = false;
     replayFilePath.value = null;
+    replayProgress.value = 0.0;
+    replayPositionMs.value = 0;
+    replayDurationMs.value = 0;
+    replayEnvelope.value = const [];
+    replaySpeechFlags.value = const [];
+  }
+
+  /// Seeks the active replay to [fraction] (0.0–1.0) of the file.
+  Future<void> seekReplayToFraction(double fraction) async {
+    final durationMs = replayDurationMs.value;
+    if (durationMs <= 0) return;
+    final targetMs = (fraction.clamp(0.0, 1.0) * durationMs).round();
+    // Optimistic UI update; the poll timer converges to the native position.
+    replayPositionMs.value = targetMs;
+    replayProgress.value = targetMs / durationMs;
+    try {
+      await _vani.audio.seekReplay(targetMs);
+    } catch (e) {
+      error.value = e.toString();
+    }
+  }
+
+  /// Skips forward/backward by [deltaMs] (e.g. ±5000).
+  Future<void> skipReplay(int deltaMs) async {
+    final durationMs = replayDurationMs.value;
+    if (durationMs <= 0) return;
+    final target =
+        (replayPositionMs.value + deltaMs).clamp(0, durationMs);
+    await seekReplayToFraction(target / durationMs);
+  }
+
+  /// Whole-file peak envelope + per-bucket speech flags for the replay
+  /// waveform, via the shared C++ WAV reader and energy VAD.
+  void _buildWaveformData(String filePath, int sampleRate,
+      {int buckets = 160}) {
+    try {
+      final pcm = _vani.processor.wavReadPcm(filePath);
+      replayEnvelope.value =
+          _downsample(pcm, buckets).map((v) => v.abs()).toList();
+
+      // 20 ms-window VAD, then majority-vote each envelope bucket.
+      final flags = _vani.processor
+          .detectSpeech(pcm, sampleRate, 20, vadThresholdDb);
+      if (flags.isEmpty) {
+        replaySpeechFlags.value = const [];
+        return;
+      }
+      final bucketFlags = List<bool>.generate(buckets, (b) {
+        final start = b * flags.length ~/ buckets;
+        final end = math.max((b + 1) * flags.length ~/ buckets, start + 1);
+        var speech = 0;
+        for (var i = start; i < end && i < flags.length; i++) {
+          if (flags[i] != 0) speech++;
+        }
+        return speech * 2 >= (end - start);
+      });
+      replaySpeechFlags.value = bucketFlags;
+    } catch (_) {
+      replayEnvelope.value = const [];
+      replaySpeechFlags.value = const [];
+    }
   }
 
   void pauseReplay() {
@@ -261,10 +444,22 @@ class VaniController {
     pcmChunksReceived.dispose();
     rmsLevel.dispose();
     peakLevel.dispose();
+    peakHold.dispose();
+    levelHistory.dispose();
+    speechHistory.dispose();
+    spectrumBins.dispose();
+    isSpeechActive.dispose();
+    scopeSamples.dispose();
+    recordingSeconds.dispose();
     isReplaying.dispose();
     isReplayPaused.dispose();
     replayFilePath.dispose();
     replayChunksReceived.dispose();
+    replayEnvelope.dispose();
+    replaySpeechFlags.dispose();
+    replayProgress.dispose();
+    replayPositionMs.dispose();
+    replayDurationMs.dispose();
     recordings.dispose();
     selectedSampleRate.dispose();
     isLoading.dispose();

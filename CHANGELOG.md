@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0
+
+Player, DSP, and VAD update.
+
+* **`VaniAudio.seekReplay(positionMs)`** (`@nitroNativeAsync`) and
+  **`replayPositionMs`** getter on every platform: Kotlin repositions the
+  WAV stream and flushes `AudioTrack`; Swift restarts the scheduleBuffer
+  pump at the target frame (session-guarded, works while paused); desktop
+  applies the seek inside the miniaudio callback (decoder is not
+  thread-safe against reads).
+* **`VaniProcessor.computeSpectrum(pcm, fftSize)`** — Hann-windowed radix-2
+  FFT in shared C++, returns `Float32List` magnitudes (full-scale sine ≈ 1.0).
+* **`VaniProcessor.detectSpeech(pcm, sampleRate, windowMs, thresholdDb)`** —
+  energy-threshold VAD with one-window hangover, one flag byte per window.
+* Example app: full player UI (tap/drag-to-seek waveform with playback
+  cursor, ±5 s skip, play/pause/stop, position/duration readout), realtime
+  spectrum analyzer, live oscilloscope, VAD highlighting on both the live
+  bars and the replay waveform, dB meter with peak-hold, recording timer.
+* Tests: FFT peak-bin oracle, VAD tone/silence separation, and seek-position
+  assertions added to both the Patrol and integration suites
+  (14 tests total, green on Android/macOS/iOS-sim).
+
 ## 0.1.0
 
 Production-grade multi-module rewrite. **Breaking** — the single `NitroVani`

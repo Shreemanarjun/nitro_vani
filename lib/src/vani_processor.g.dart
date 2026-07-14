@@ -134,7 +134,7 @@ class _VaniProcessorImpl extends VaniProcessor {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_processor',
-      'a6487724e9bee6c1',
+      '0abe3710f4d45a2c',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_processor_nitro_bridge_checksum',
@@ -273,6 +273,60 @@ class _VaniProcessorImpl extends VaniProcessor {
           Pointer<NitroErrorFfi>,
         )
       >('vani_processor_resample_pcm16');
+  late final Pointer<Uint8> Function(
+    int,
+    Pointer<Uint8>,
+    int,
+    int,
+    Pointer<NitroErrorFfi>,
+  )
+  _computeSpectrumPtr = _dylib
+      .lookupFunction<
+        Pointer<Uint8> Function(
+          Int64,
+          Pointer<Uint8>,
+          Size,
+          Int64,
+          Pointer<NitroErrorFfi>,
+        ),
+        Pointer<Uint8> Function(
+          int,
+          Pointer<Uint8>,
+          int,
+          int,
+          Pointer<NitroErrorFfi>,
+        )
+      >('vani_processor_compute_spectrum');
+  late final Pointer<Uint8> Function(
+    int,
+    Pointer<Uint8>,
+    int,
+    int,
+    int,
+    double,
+    Pointer<NitroErrorFfi>,
+  )
+  _detectSpeechPtr = _dylib
+      .lookupFunction<
+        Pointer<Uint8> Function(
+          Int64,
+          Pointer<Uint8>,
+          Size,
+          Int64,
+          Int64,
+          Double,
+          Pointer<NitroErrorFfi>,
+        ),
+        Pointer<Uint8> Function(
+          int,
+          Pointer<Uint8>,
+          int,
+          int,
+          int,
+          double,
+          Pointer<NitroErrorFfi>,
+        )
+      >('vani_processor_detect_speech');
   // ignore: unused_field
   late final Pointer<NitroErrorFfi> Function() _getErrorPtr = _dylib
       .lookupFunction<
@@ -469,6 +523,71 @@ class _VaniProcessorImpl extends VaniProcessor {
         );
       }),
       methodName: 'resamplePcm16',
+    );
+  }
+
+  @override
+  Float32List computeSpectrum(Uint8List pcm, int fftSize) {
+    checkDisposed();
+    return NitroRuntime.callSync(
+      () => withArena((arena) {
+        final res = _computeSpectrumPtr(
+          _instanceId,
+          pcm.toPointer(arena),
+          pcm.length,
+          fftSize,
+          _nitroErr,
+        );
+        NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
+        if (res == nullptr) {
+          throw StateError('Native Float32List return was null');
+        }
+        final byteLength = res.cast<Int64>().value;
+        final dataAddress = Pointer<Int64>.fromAddress(res.address + 8).value;
+        final payloadPtr = Pointer<Float>.fromAddress(dataAddress);
+        return payloadPtr.asTypedList(
+          byteLength ~/ 4,
+          finalizer: _typedDataReturnFinalizer,
+          token: res.cast<Void>(),
+        );
+      }),
+      methodName: 'computeSpectrum',
+    );
+  }
+
+  @override
+  Uint8List detectSpeech(
+    Uint8List pcm,
+    int sampleRate,
+    int windowMs,
+    double thresholdDb,
+  ) {
+    checkDisposed();
+    return NitroRuntime.callSync(
+      () => withArena((arena) {
+        final res = _detectSpeechPtr(
+          _instanceId,
+          pcm.toPointer(arena),
+          pcm.length,
+          sampleRate,
+          windowMs,
+          thresholdDb,
+          _nitroErr,
+        );
+        NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
+        if (res == nullptr) {
+          throw StateError('Native Uint8List return was null');
+        }
+        final byteLength = res.cast<Int64>().value;
+        final dataAddress = Pointer<Int64>.fromAddress(res.address + 8).value;
+        final payloadPtr = Pointer<Uint8>.fromAddress(dataAddress);
+        return payloadPtr.asTypedList(
+          byteLength,
+          finalizer: _typedDataReturnFinalizer,
+          token: res.cast<Void>(),
+        );
+      }),
+      methodName: 'detectSpeech',
     );
   }
 }

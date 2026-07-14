@@ -1,92 +1,118 @@
 # nitro_vani
 
-A new Flutter FFI plugin project.
+Cross-platform audio capture, playback, and PCM/WAV processing for Flutter,
+built on the [Nitro](https://pub.dev/packages/nitro) FFI bridge (~µs call
+overhead, zero-copy PCM streams).
 
-## Getting Started
+| Platform | Capture / Replay backend | Permission |
+|---|---|---|
+| Android | `AudioRecord` / `AudioTrack` (Kotlin) | `RECORD_AUDIO` runtime flow |
+| iOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` |
+| macOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` |
+| Windows | miniaudio → WASAPI (C++) | always granted¹ |
+| Linux | miniaudio → PulseAudio/ALSA (C++) | always granted¹ |
 
-This project is a starting point for a Flutter
-[FFI plugin](https://flutter.dev/to/ffi-package),
-a specialized package that includes native code directly invoked with Dart FFI.
+¹ Desktop has no prompt at this layer; an OS privacy block surfaces as a
+`startCapture` error. Machines without audio devices (CI) fall back to
+miniaudio's null backend (`NITRO_VANI_NULL_AUDIO=1` forces it).
 
-## Project structure
+## Architecture
 
-This template uses the following structure:
+Three Nitro modules, generated and linked by `nitrogen`:
 
-* `src`: Contains the native source code, and a CmakeFile.txt file for building
-  that source code into a dynamic library.
-
-* `lib`: Contains the Dart code that defines the API of the plugin, and which
-  calls into the native code using `dart:ffi`.
-
-* platform folders (`android`, `ios`, `windows`, etc.): Contains the build files
-  for building and bundling the native code library with the platform application.
-
-## Building and bundling native code
-
-The `pubspec.yaml` specifies FFI plugins as follows:
-
-```yaml
-  plugin:
-    platforms:
-      some_platform:
-        ffiPlugin: true
+```
+lib/src/
+├── vani_permission.native.dart   VaniPermission  — mic permission
+├── vani_audio.native.dart        VaniAudio       — capture + replay device I/O
+├── vani_processor.native.dart    VaniProcessor   — pure PCM/WAV math,
+│                                                   ONE shared C++ impl everywhere
+└── nitro_vani_facade.dart        NitroVani       — hand-written convenience facade
 ```
 
-This configuration invokes the native build for the various target platforms
-and bundles the binaries in Flutter applications using these FFI plugins.
+All `Future` methods are `@nitroNativeAsync`: no Dart isolate hop — the
+native side (Kotlin `suspend`, Swift `async`, C++ worker thread) posts the
+result straight to a Dart port. PCM chunks cross the bridge zero-copy.
 
-This can be combined with dartPluginClass, such as when FFI is used for the
-implementation of one platform in a federated plugin:
+WAV files are written only by the shared C++ writer: capture emits PCM, the
+facade pipes `pcmStream` into `VaniProcessor`'s handle-based writer, and
+`RecordingSession.stop()` awaits both device shutdown and file finalization.
 
-```yaml
-  plugin:
-    implements: some_other_plugin
-    platforms:
-      some_platform:
-        dartPluginClass: SomeClass
-        ffiPlugin: true
+## Usage
+
+```dart
+import 'package:nitro_vani/nitro_vani.dart';
+
+final vani = NitroVani.instance;
+
+// Permission (prompts only when undetermined)
+final status = await vani.ensurePermission();
+
+// Record to a WAV file while observing live audio
+final session = await vani.startRecording(
+  sampleRate: 16000,
+  outputFile: '$dir/take1.wav',
+);
+final sub = vani.audio.pcmStream.listen((chunk) {
+  final levels = vani.processor.computeLevels(chunk.pcmData); // C++ RMS/peak
+});
+final bytesWritten = await session.stop(); // WAV finalized when this returns
+await sub.cancel();
+
+// Inspect / read / resample
+final info = vani.processor.wavInfo('$dir/take1.wav');
+final pcm = vani.processor.wavReadPcm('$dir/take1.wav'); // zero-copy
+final pcm8k = vani.processor.resamplePcm16(pcm, 16000, 8000);
+
+// Spectrum + voice-activity detection (shared C++ DSP)
+final spectrum = vani.processor.computeSpectrum(pcm, 1024); // 512 magnitudes
+final vadFlags = vani.processor.detectSpeech(pcm, 16000, 20, -45.0);
+
+// Replay through the speaker, chunks mirrored on replayStream, with seek
+await vani.audio.startReplay('$dir/take1.wav');
+await vani.audio.seekReplay(1500);            // jump to 1.5 s
+final posMs = vani.audio.replayPositionMs;    // live playback position
+await vani.audio.stopReplay();
 ```
 
-A plugin can have both FFI and method channels:
+Power users can skip the facade: `VaniPermission.instance`,
+`VaniAudio.instance`, and `VaniProcessor.instance` are exported directly.
 
-```yaml
-  plugin:
-    platforms:
-      some_platform:
-        pluginClass: SomeName
-        ffiPlugin: true
+## Host app requirements
+
+- **Android**: `<uses-permission android:name="android.permission.RECORD_AUDIO"/>`
+- **iOS**: `NSMicrophoneUsageDescription` in `Info.plist`
+- **macOS**: `NSMicrophoneUsageDescription` **and** the
+  `com.apple.security.device.audio-input` entitlement (both Debug and Release)
+
+## Development
+
+Specs live in `lib/src/*.native.dart`. After editing:
+
+```sh
+nitrogen generate   # build_runner codegen + auto-link (Dart/Kotlin/Swift/C++)
+nitrogen link       # re-wire platform builds only
 ```
 
-The native build systems that are invoked by FFI (and method channel) plugins are:
+Hand-written native code:
 
-* For Android: Gradle, which invokes the Android NDK for native builds.
-  * See the documentation in android/build.gradle.
-* For iOS and MacOS: Xcode, via CocoaPods.
-  * See the documentation in ios/nitro_vani.podspec.
-  * See the documentation in macos/nitro_vani.podspec.
-* For Linux and Windows: CMake.
-  * See the documentation in linux/CMakeLists.txt.
-  * See the documentation in windows/CMakeLists.txt.
+- `android/src/main/kotlin/.../VaniPermissionImpl.kt`, `VaniAudioImpl.kt`
+- `ios/Classes/` + `macos/Classes/` (CocoaPods) and
+  `ios/nitro_vani/`, `macos/nitro_vani/` (SPM — canonical for Flutter 3.41+;
+  keep the impl copies in sync)
+- `src/HybridVaniProcessor.cpp` (all platforms),
+  `src/HybridVaniAudio.cpp` + `src/HybridVaniPermission.cpp` (desktop),
+  `src/third_party/miniaudio.h` (vendored, MIT-0)
 
-## Binding to native code
+## Testing
 
-To use the native code, bindings in Dart are needed.
-To avoid writing these by hand, they are generated from the header file
-(`src/nitro_vani.h`) by `package:ffigen`.
-Regenerate the bindings by running `dart run ffigen --config ffigen.yaml`.
+```sh
+# Android / iOS (Patrol: native permission-dialog automation)
+cd example && patrol test -t patrol_test/nitro_vani_patrol_test.dart
 
-## Invoking native code
+# macOS / Windows / Linux (and iOS simulator)
+cd example && flutter test integration_test/desktop_test.dart -d macos
+```
 
-Very short-running native functions can be directly invoked from any isolate.
-For example, see `sum` in `lib/nitro_vani.dart`.
-
-Longer-running functions should be invoked on a helper isolate to avoid
-dropping frames in Flutter applications.
-For example, see `sumAsync` in `lib/nitro_vani.dart`.
-
-## Flutter help
-
-For help getting started with Flutter, view our
-[online documentation](https://docs.flutter.dev), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-
+The example app doubles as a live demo: oscilloscope, rolling waveform,
+dB meter with peak-hold, and a replay waveform with playback progress — all
+fed by `pcmStream`/`replayStream` and the C++ `computeLevels`.

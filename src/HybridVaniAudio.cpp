@@ -198,6 +198,8 @@ public:
                 return;
             }
             _replaySampleRate = (int64_t)_decoder.outputSampleRate;
+            _replayPendingSeekFrame.store(-1);
+            _replayFramesPlayed.store(0);
 
             ma_device_config config = ma_device_config_init(ma_device_type_playback);
             config.playback.format = ma_format_s16;
@@ -267,7 +269,25 @@ public:
     void pauseReplay() override { _isReplayPaused.store(true); }
     void resumeReplay() override { _isReplayPaused.store(false); }
 
+    void seekReplay(int64_t positionMs, NitroError* /*_nitro_err*/,
+                    int64_t dartPort) override {
+        if (_isReplaying.load() && _replaySampleRate > 0) {
+            const int64_t frame =
+                positionMs < 0 ? 0 : positionMs * _replaySampleRate / 1000;
+            // Applied by the audio callback (the decoder is not thread-safe
+            // against concurrent reads); works while paused too.
+            _replayPendingSeekFrame.store(frame);
+        }
+        postNull(dartPort);
+    }
+
     bool get_isReplaying() const override { return _isReplaying.load(); }
+
+    int64_t get_replayPositionMs() const override {
+        return _replaySampleRate > 0
+            ? _replayFramesPlayed.load() * 1000 / _replaySampleRate
+            : 0;
+    }
 
 private:
     // ── miniaudio callbacks (audio thread) ───────────────────────────────────
@@ -287,6 +307,14 @@ private:
         auto* self = (VaniAudioDesktopImpl*)device->pUserData;
         if (!self || !output || frameCount == 0) return;
 
+        // Apply pending seeks even while paused so the position getter and
+        // the resumed audio agree immediately.
+        const int64_t seekFrame = self->_replayPendingSeekFrame.exchange(-1);
+        if (seekFrame >= 0) {
+            ma_decoder_seek_to_pcm_frame(&self->_decoder, (ma_uint64)seekFrame);
+            self->_replayFramesPlayed.store(seekFrame);
+        }
+
         if (self->_isReplayPaused.load() || !self->_isReplaying.load()) {
             std::memset(output, 0, (size_t)frameCount * 2);
             return;
@@ -295,6 +323,7 @@ private:
         ma_uint64 framesRead = 0;
         ma_result result = ma_decoder_read_pcm_frames(&self->_decoder, output,
                                                       frameCount, &framesRead);
+        self->_replayFramesPlayed.fetch_add((int64_t)framesRead);
         if (framesRead < frameCount) {
             std::memset((uint8_t*)output + framesRead * 2, 0,
                         (size_t)(frameCount - framesRead) * 2);
@@ -363,6 +392,8 @@ private:
     std::atomic<bool> _isReplayPaused{false};
     std::atomic<bool> _replayFinished{false};
     std::atomic<uint64_t> _replaySession{0};
+    std::atomic<int64_t> _replayPendingSeekFrame{-1};
+    std::atomic<int64_t> _replayFramesPlayed{0};
     int64_t _replaySampleRate = 0;
     ChunkPool _replayPool;
 

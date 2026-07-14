@@ -249,10 +249,13 @@ public:
     virtual void pauseReplay() = 0;
     // source: vani_audio.native.dart:62
     virtual void resumeReplay() = 0;
+    // source: vani_audio.native.dart:67
+    virtual void seekReplay(int64_t positionMs, NitroError* _nitro_err, int64_t dartPort) = 0;
 
     // ── Properties ───────────────────────────────────────────────────────
     virtual bool get_isCapturing() const = 0;
     virtual bool get_isReplaying() const = 0;
+    virtual int64_t get_replayPositionMs() const = 0;
 
     // ── Streams ──────────────────────────────────────────────────────────
     // Call the emit_* helpers below to push items to Dart from any thread.

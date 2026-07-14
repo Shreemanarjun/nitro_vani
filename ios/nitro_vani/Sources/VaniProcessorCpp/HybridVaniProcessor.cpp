@@ -20,6 +20,8 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -143,6 +145,42 @@ FilePtr openFile(const std::string& path, const char* mode) {
         throw std::runtime_error("Cannot open '" + path + "': " + std::strerror(errno));
     }
     return FilePtr(fp);
+}
+
+// ── DSP helpers ──────────────────────────────────────────────────────────────
+
+// In-place iterative radix-2 complex FFT (re/im interleaved pairs).
+// n must be a power of two. Plenty fast for visualization-sized inputs.
+void fftRadix2(double* re, double* im, size_t n) {
+    // Bit-reversal permutation.
+    for (size_t i = 1, j = 0; i < n; i++) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const double angle = -2.0 * 3.14159265358979323846 / (double)len;
+        const double wRe = std::cos(angle), wIm = std::sin(angle);
+        for (size_t i = 0; i < n; i += len) {
+            double curRe = 1.0, curIm = 0.0;
+            for (size_t k = 0; k < len / 2; k++) {
+                const size_t a = i + k, b = i + k + len / 2;
+                const double tRe = re[b] * curRe - im[b] * curIm;
+                const double tIm = re[b] * curIm + im[b] * curRe;
+                re[b] = re[a] - tRe;
+                im[b] = im[a] - tIm;
+                re[a] += tRe;
+                im[a] += tIm;
+                const double nextRe = curRe * wRe - curIm * wIm;
+                curIm = curRe * wIm + curIm * wRe;
+                curRe = nextRe;
+            }
+        }
+    }
 }
 
 // ── Streaming WAV writer state ───────────────────────────────────────────────
@@ -337,6 +375,80 @@ public:
         levels.rms = sampleCount == 0 ? 0.0 : std::sqrt(sumSquares / (double)sampleCount);
         levels.peak = peak;
         return levels.toNativeBuffer();
+    }
+
+    NitroCppBuffer computeSpectrum(const uint8_t* pcm, size_t pcm_length,
+                                   int64_t fftSize) override {
+        if (fftSize < 64 || fftSize > 8192 || (fftSize & (fftSize - 1)) != 0) {
+            throw std::runtime_error("fftSize must be a power of two in 64..8192, got " +
+                                     std::to_string(fftSize));
+        }
+        const size_t n = (size_t)fftSize;
+        const size_t sampleCount = pcm_length / 2;
+
+        std::vector<double> re(n, 0.0), im(n, 0.0);
+        // Use the most recent n samples, Hann-windowed (coherent gain 0.5).
+        const size_t available = sampleCount < n ? sampleCount : n;
+        const size_t start = sampleCount - available;
+        for (size_t i = 0; i < available; i++) {
+            int16_t s;
+            std::memcpy(&s, pcm + (start + i) * 2, 2);
+            const double w =
+                0.5 * (1.0 - std::cos(2.0 * 3.14159265358979323846 * (double)i /
+                                      (double)(n - 1)));
+            re[i] = ((double)s / 32768.0) * w;
+        }
+        fftRadix2(re.data(), im.data(), n);
+
+        const size_t bins = n / 2;
+        float* out = (float*)std::malloc(bins * sizeof(float));
+        if (!out) throw std::runtime_error("Out of memory in computeSpectrum");
+        // Normalize so a full-scale sine reads ~1.0: 2/(N * hannGain).
+        const double scale = 2.0 / ((double)n * 0.5);
+        for (size_t k = 0; k < bins; k++) {
+            const double mag = std::sqrt(re[k] * re[k] + im[k] * im[k]) * scale;
+            out[k] = (float)(mag > 1.0 ? 1.0 : mag);
+        }
+        return {(const uint8_t*)out, bins * sizeof(float)};
+    }
+
+    NitroCppBuffer detectSpeech(const uint8_t* pcm, size_t pcm_length,
+                                int64_t sampleRate, int64_t windowMs,
+                                double thresholdDb) override {
+        if (sampleRate <= 0 || windowMs <= 0) {
+            throw std::runtime_error("Invalid sampleRate/windowMs for detectSpeech");
+        }
+        const size_t sampleCount = pcm_length / 2;
+        const size_t windowSamples =
+            (size_t)((int64_t)sampleRate * windowMs / 1000);
+        if (windowSamples == 0) {
+            throw std::runtime_error("windowMs too small for sample rate");
+        }
+        const size_t windows = (sampleCount + windowSamples - 1) / windowSamples;
+
+        uint8_t* flags = (uint8_t*)std::malloc(windows ? windows : 1);
+        if (!flags) throw std::runtime_error("Out of memory in detectSpeech");
+        for (size_t w = 0; w < windows; w++) {
+            const size_t begin = w * windowSamples;
+            const size_t end =
+                begin + windowSamples < sampleCount ? begin + windowSamples : sampleCount;
+            double sumSquares = 0.0;
+            for (size_t i = begin; i < end; i++) {
+                int16_t s;
+                std::memcpy(&s, pcm + i * 2, 2);
+                const double v = (double)s / 32768.0;
+                sumSquares += v * v;
+            }
+            const size_t count = end - begin;
+            const double rms = count ? std::sqrt(sumSquares / (double)count) : 0.0;
+            const double db = rms <= 1e-9 ? -180.0 : 20.0 * std::log10(rms);
+            flags[w] = db > thresholdDb ? 1 : 0;
+        }
+        // One-window hangover: bridge single-window silence gaps inside speech.
+        for (size_t w = 1; w + 1 < windows; w++) {
+            if (!flags[w] && flags[w - 1] && flags[w + 1]) flags[w] = 1;
+        }
+        return {flags, windows};
     }
 
     NitroCppBuffer resamplePcm16(const uint8_t* pcm, size_t pcm_length,

@@ -61,6 +61,11 @@ abstract class VaniAudio extends HybridObject {
   void pauseReplay();
   void resumeReplay();
 
+  /// Seeks the active replay to [positionMs] (clamped to the file bounds).
+  /// No-op when nothing is replaying. Works while paused.
+  @nitroNativeAsync
+  Future<void> seekReplay(int positionMs);
+
   /// Decoded PCM chunks while replaying a file.
   @NitroStream(backpressure: Backpressure.dropLatest)
   Stream<PcmChunk> get replayStream;
@@ -69,6 +74,9 @@ abstract class VaniAudio extends HybridObject {
 
   bool get isCapturing;
   bool get isReplaying;
+
+  /// Current replay position in milliseconds (0 when not replaying).
+  int get replayPositionMs;
 }
 
 @HybridStruct(zeroCopy: ['pcmData'])

@@ -164,6 +164,14 @@ class VaniAudioImpl : HybridVaniAudioSpec {
     @Volatile private var _isReplaying = false
     @Volatile private var _isReplayPaused = false
 
+    // Seek/position state. The replay thread owns the RandomAccessFile, so
+    // seeks are queued here and applied at the top of its loop.
+    @Volatile private var replayPendingSeekBytes = -1L
+    @Volatile private var replayBytesConsumed = 0L
+    @Volatile private var replayByteRate = 0 // bytes per second of audio
+    private var replayDataStart = 0L
+    private var replayDataBytes = 0L
+
     private val _replayFlow = MutableSharedFlow<PcmChunk>(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -216,14 +224,37 @@ class VaniAudioImpl : HybridVaniAudioSpec {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
+        val frameSize = header.numChannels * 2
+        val dataStart = raf.filePointer
         val session: Int
         synchronized(replayLock) {
             session = ++replaySession
             audioTrack = track
             _isReplaying = true
             _isReplayPaused = false
+            replayDataStart = dataStart
+            replayDataBytes = header.dataBytes
+            replayByteRate = header.sampleRate * frameSize
+            replayBytesConsumed = 0L
+            replayPendingSeekBytes = -1L
         }
         track.play()
+
+        // Applies a queued seek: repositions the file, drops buffered audio.
+        fun applyPendingSeek() {
+            val target = replayPendingSeekBytes
+            if (target < 0) return
+            replayPendingSeekBytes = -1L
+            val clamped = (target / frameSize * frameSize)
+                .coerceIn(0L, replayDataBytes)
+            raf.seek(dataStart + clamped)
+            replayBytesConsumed = clamped
+            try {
+                track.pause()
+                track.flush()
+                if (!_isReplayPaused) track.play()
+            } catch (_: Exception) {}
+        }
 
         val thread = Thread({
             try {
@@ -231,13 +262,18 @@ class VaniAudioImpl : HybridVaniAudioSpec {
                 while (_isReplaying && replaySession == session) {
                     synchronized(replayLock) {
                         while (_isReplayPaused && _isReplaying && replaySession == session) {
+                            applyPendingSeek() // keep position honest while paused
                             replayLock.wait(100)
                         }
                     }
                     if (!_isReplaying || replaySession != session) break
+                    applyPendingSeek()
 
-                    val read = raf.read(buffer)
+                    val remaining = replayDataBytes - replayBytesConsumed
+                    if (remaining <= 0) break
+                    val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (read <= 0) break
+                    replayBytesConsumed += read
                     track.write(buffer, 0, read)
 
                     val directBuf = ByteBuffer.allocateDirect(read)
@@ -296,6 +332,23 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         try { track?.release() } catch (_: Exception) {}
     }
 
+    override suspend fun seekReplay(positionMs: Long) {
+        synchronized(replayLock) {
+            if (!_isReplaying || replayByteRate <= 0) return
+            replayPendingSeekBytes =
+                (positionMs.coerceAtLeast(0) * replayByteRate / 1000)
+            replayLock.notifyAll()
+        }
+    }
+
+    override val replayPositionMs: Long
+        get() {
+            val rate = replayByteRate
+            return if (_isReplaying && rate > 0) {
+                replayBytesConsumed * 1000 / rate
+            } else 0
+        }
+
     override fun pauseReplay() {
         synchronized(replayLock) {
             if (_isReplaying) _isReplayPaused = true
@@ -325,6 +378,7 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         val sampleRate: Int,
         val numChannels: Int,
         val bitsPerSample: Int,
+        val dataBytes: Long,
     )
 
     /**
@@ -357,7 +411,10 @@ class VaniAudioImpl : HybridVaniAudioSpec {
                 }
                 "data" -> {
                     check(haveFmt) { "Missing fmt chunk before data" }
-                    return WavHeader(sampleRate, numChannels, bitsPerSample)
+                    return WavHeader(
+                        sampleRate, numChannels, bitsPerSample,
+                        size.toLong().and(0xFFFFFFFFL),
+                    )
                 }
                 else -> raf.skipBytes(size + (size and 1))
             }

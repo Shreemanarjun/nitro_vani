@@ -19,8 +19,10 @@ class MockVaniAudio : public HybridVaniAudio {
     MOCK_METHOD(void, stopReplay, (), (override));
     MOCK_METHOD(void, pauseReplay, (), (override));
     MOCK_METHOD(void, resumeReplay, (), (override));
+    MOCK_METHOD(void, seekReplay, (int64_t positionMs), (override));
     MOCK_METHOD(bool, get_isCapturing, (), (const, override));
     MOCK_METHOD(bool, get_isReplaying, (), (const, override));
+    MOCK_METHOD(int64_t, get_replayPositionMs, (), (const, override));
 };
 
 #endif // VANI_AUDIO_MOCK_G_H

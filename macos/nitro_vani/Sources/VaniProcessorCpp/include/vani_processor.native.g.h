@@ -306,6 +306,10 @@ public:
     virtual NitroCppBuffer computeLevels(const uint8_t* pcm, size_t pcm_length) = 0;
     // source: vani_processor.native.dart:54
     virtual NitroCppBuffer resamplePcm16(const uint8_t* pcm, size_t pcm_length, int64_t fromRate, int64_t toRate) = 0;
+    // source: vani_processor.native.dart:60
+    virtual NitroCppBuffer computeSpectrum(const uint8_t* pcm, size_t pcm_length, int64_t fftSize) = 0;
+    // source: vani_processor.native.dart:66
+    virtual NitroCppBuffer detectSpeech(const uint8_t* pcm, size_t pcm_length, int64_t sampleRate, int64_t windowMs, double thresholdDb) = 0;
 
 protected:
     HybridVaniProcessor() = default;

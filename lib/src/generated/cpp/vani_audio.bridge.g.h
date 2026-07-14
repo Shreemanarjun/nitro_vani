@@ -71,10 +71,12 @@ NITRO_EXPORT void vani_audio_start_replay(int64_t instanceId, const char* filePa
 NITRO_EXPORT void vani_audio_stop_replay(int64_t instanceId, NitroError* _nitro_err, int64_t dart_port);
 NITRO_EXPORT void vani_audio_pause_replay(int64_t instanceId, NitroError* _nitro_err);
 NITRO_EXPORT void vani_audio_resume_replay(int64_t instanceId, NitroError* _nitro_err);
+NITRO_EXPORT void vani_audio_seek_replay(int64_t instanceId, int64_t positionMs, NitroError* _nitro_err, int64_t dart_port);
 
 // Properties
 NITRO_EXPORT int8_t vani_audio_get_is_capturing(int64_t instanceId, NitroError* _nitro_err);
 NITRO_EXPORT int8_t vani_audio_get_is_replaying(int64_t instanceId, NitroError* _nitro_err);
+NITRO_EXPORT int64_t vani_audio_get_replay_position_ms(int64_t instanceId, NitroError* _nitro_err);
 
 // Streams
 // Stream<PcmChunk> pcmStream

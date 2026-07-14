@@ -52,6 +52,23 @@ abstract class VaniProcessor extends HybridObject {
   /// Linear-interpolation resampler for 16-bit mono PCM.
   @zeroCopy
   Uint8List resamplePcm16(@zeroCopy Uint8List pcm, int fromRate, int toRate);
+
+  /// Magnitude spectrum of the last [fftSize] samples of [pcm]
+  /// (Hann-windowed radix-2 FFT). Returns fftSize/2 magnitudes normalized so
+  /// a full-scale sine reads ~1.0. [fftSize] must be a power of two 64–8192.
+  @zeroCopy
+  Float32List computeSpectrum(@zeroCopy Uint8List pcm, int fftSize);
+
+  /// Energy-threshold voice-activity detection: one byte per [windowMs]
+  /// window of [pcm] — 1 when the window RMS exceeds [thresholdDb]
+  /// (dBFS, e.g. -45.0), with a one-window hangover to bridge short gaps.
+  @zeroCopy
+  Uint8List detectSpeech(
+    @zeroCopy Uint8List pcm,
+    int sampleRate,
+    int windowMs,
+    double thresholdDb,
+  );
 }
 
 @hybridRecord

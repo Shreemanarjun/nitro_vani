@@ -106,6 +106,8 @@ public protocol HybridVaniProcessorProtocol: AnyObject {
     func wavReadPcm(path: String) -> Data
     func computeLevels(pcm: Data) -> LevelInfo
     func resamplePcm16(pcm: Data, fromRate: Int64, toRate: Int64) -> Data
+    func computeSpectrum(pcm: Data, fftSize: Int64) -> [Float]
+    func detectSpeech(pcm: Data, sampleRate: Int64, windowMs: Int64, thresholdDb: Double) -> Data
 }
 
 public class VaniProcessorRegistry {
