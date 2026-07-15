@@ -270,7 +270,10 @@ class RecordingsCard extends StatelessWidget {
                     file: file,
                     isCurrentlyReplaying:
                         replayPath == file.path && isReplaying,
-                    onPlay: () => ctrl.startReplay(file.path),
+                    hasTranscript: ctrl.hasStoredTranscript(file.path),
+                    // Loads this recording's stored transcript into the
+                    // workspace, then plays it.
+                    onPlay: () => ctrl.openRecording(file.path),
                     onDelete: () => ctrl.deleteRecording(file),
                   ),
                 ),
@@ -286,12 +289,14 @@ class _RecordingTile extends StatelessWidget {
   const _RecordingTile({
     required this.file,
     required this.isCurrentlyReplaying,
+    required this.hasTranscript,
     required this.onPlay,
     required this.onDelete,
   });
 
   final File file;
   final bool isCurrentlyReplaying;
+  final bool hasTranscript;
   final VoidCallback onPlay;
   final VoidCallback onDelete;
 
@@ -313,7 +318,19 @@ class _RecordingTile extends StatelessWidget {
             ? Theme.of(context).colorScheme.primary
             : Theme.of(context).hintColor,
       ),
-      title: Text(name, style: const TextStyle(fontSize: 13)),
+      title: Row(
+        children: [
+          Flexible(child: Text(name, style: const TextStyle(fontSize: 13))),
+          if (hasTranscript) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: 'Has transcript — play to view it',
+              child: Icon(Icons.subtitles,
+                  size: 14, color: context.vani.dataPrimary),
+            ),
+          ],
+        ],
+      ),
       subtitle: Text(
         '$sizeKb KB  ·  $timeLabel',
         style: const TextStyle(fontSize: 11),

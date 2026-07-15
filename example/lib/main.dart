@@ -81,26 +81,27 @@ class _DemoPageState extends State<DemoPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Watch((context) {
-        final isDesktop = MediaQuery.sizeOf(context).width >= 1080;
-        final banner = _StatusBanner(ctrl: _ctrl);
-
-        return SafeArea(
-          child: isDesktop
-              ? _DesktopLayout(
-                  ctrl: _ctrl,
-                  banner: banner,
-                  themeMode: widget.themeMode.value,
-                  onToggleTheme: _cycleTheme,
-                )
-              : _NarrowLayout(
-                  ctrl: _ctrl,
-                  banner: banner,
-                  themeMode: widget.themeMode.value,
-                  onToggleTheme: _cycleTheme,
-                ),
-        );
-      }),
+      // LayoutBuilder drives responsiveness off the ACTUAL available width, so
+      // panels size to the space they really get. The desktop shell itself
+      // adapts its column count internally (see _DesktopLayout).
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 900;
+            return wide
+                ? _DesktopLayout(
+                    ctrl: _ctrl,
+                    themeMode: widget.themeMode.value,
+                    onToggleTheme: _cycleTheme,
+                  )
+                : _NarrowLayout(
+                    ctrl: _ctrl,
+                    themeMode: widget.themeMode.value,
+                    onToggleTheme: _cycleTheme,
+                  );
+          },
+        ),
+      ),
     );
   }
 }
@@ -112,32 +113,33 @@ class _StatusBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final loading = ctrl.isLoading.value;
-    final err = ctrl.error.value;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (err != null) ErrorBanner(message: err),
-        if (loading)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: LinearProgressIndicator(),
-          ),
-      ],
-    );
+    return Watch((context) {
+      final loading = ctrl.isLoading.value;
+      final err = ctrl.error.value;
+      if (err == null && !loading) return const SizedBox.shrink();
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (err != null) ErrorBanner(message: err),
+          if (loading)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: LinearProgressIndicator(),
+            ),
+        ],
+      );
+    });
   }
 }
 
 class _NarrowLayout extends StatelessWidget {
   const _NarrowLayout({
     required this.ctrl,
-    required this.banner,
     required this.themeMode,
     required this.onToggleTheme,
   });
 
   final VaniController ctrl;
-  final Widget banner;
   final ThemeMode themeMode;
   final VoidCallback onToggleTheme;
 
@@ -154,7 +156,7 @@ class _NarrowLayout extends StatelessWidget {
               themeMode: themeMode,
               onToggleTheme: onToggleTheme,
             ),
-            banner,
+            _StatusBanner(ctrl: ctrl),
             PermissionCard(ctrl: ctrl),
             const SizedBox(height: 16),
             RecorderCard(ctrl: ctrl),
@@ -175,13 +177,11 @@ class _NarrowLayout extends StatelessWidget {
 class _DesktopLayout extends StatelessWidget {
   const _DesktopLayout({
     required this.ctrl,
-    required this.banner,
     required this.themeMode,
     required this.onToggleTheme,
   });
 
   final VaniController ctrl;
-  final Widget banner;
   final ThemeMode themeMode;
   final VoidCallback onToggleTheme;
 
@@ -204,44 +204,62 @@ class _DesktopLayout extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
                   child: Column(
                     children: [
-                      banner,
+                      _StatusBanner(ctrl: ctrl),
                       Expanded(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(
-                              width: 420,
-                              child: ListView(
-                                padding: const EdgeInsets.only(right: 12),
-                                children: [
-                                  RecorderCard(
-                                    ctrl: ctrl,
-                                    showInlineTranscript: false,
+                        // Adapt the pane count to the width actually available
+                        // for the content row: a third (recordings) rail only
+                        // when the middle transcript would still be roomy.
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final threeColumn = constraints.maxWidth >= 1000;
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SizedBox(
+                                  width: 340,
+                                  child: ListView(
+                                    padding: const EdgeInsets.only(right: 12),
+                                    children: [
+                                      RecorderCard(
+                                        ctrl: ctrl,
+                                        showInlineTranscript: false,
+                                      ),
+                                      const SizedBox(height: 16),
+                                      PermissionCard(ctrl: ctrl),
+                                      // Fold the recordings rail in here when
+                                      // there isn't room for a third column.
+                                      if (!threeColumn) ...[
+                                        const SizedBox(height: 16),
+                                        RecordingsCard(ctrl: ctrl),
+                                        const SizedBox(height: 16),
+                                        _SessionInspector(ctrl: ctrl),
+                                      ],
+                                    ],
                                   ),
-                                  const SizedBox(height: 16),
-                                  PermissionCard(ctrl: ctrl),
-                                ],
-                              ),
-                            ),
-                            Expanded(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 4),
-                                child: MarkdownTranscriptWorkspace(ctrl: ctrl),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 380,
-                              child: ListView(
-                                padding: const EdgeInsets.only(left: 12),
-                                children: [
-                                  RecordingsCard(ctrl: ctrl),
-                                  const SizedBox(height: 16),
-                                  _SessionInspector(ctrl: ctrl),
-                                ],
-                              ),
-                            ),
-                          ],
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 4),
+                                    child:
+                                        MarkdownTranscriptWorkspace(ctrl: ctrl),
+                                  ),
+                                ),
+                                if (threeColumn)
+                                  SizedBox(
+                                    width: 320,
+                                    child: ListView(
+                                      padding: const EdgeInsets.only(left: 12),
+                                      children: [
+                                        RecordingsCard(ctrl: ctrl),
+                                        const SizedBox(height: 16),
+                                        _SessionInspector(ctrl: ctrl),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ],

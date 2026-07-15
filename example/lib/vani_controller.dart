@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -77,6 +78,12 @@ class VaniController {
 
   /// The in-progress (non-final) segment currently being recognized, or null.
   final partialSegment = signal<plugin.TranscriptSegment?>(null);
+
+  /// The WAV file the current transcript was produced from (the recording that
+  /// was being transcribed), or null if the transcript wasn't saved to a file.
+  /// Tapping a chunk plays THIS file so it's exactly the audio that was
+  /// transcribed — never some other recording.
+  final transcriptSourceFile = signal<String?>(null);
 
   /// Cumulative wall-clock ms the engine has spent transcribing this session.
   final totalInferenceMs = signal(0);
@@ -282,20 +289,22 @@ class VaniController {
   }
 
   /// Plays a transcript chunk from the paragraph links. A chunk's timestamps
-  /// are ms from the start of its recording, so this seeks the most recent
-  /// recording to the chunk and plays it, auto-stopping at the chunk's end
-  /// ([_chunkStopEffect]). Tapping another chunk supersedes this one — the
-  /// playhead moves to the new chunk, so only one ever plays. No-op while
-  /// capturing or before any recording exists.
+  /// are ms from the start of [transcriptSourceFile] — the exact recording the
+  /// transcript was produced from — so this seeks THAT file to the chunk and
+  /// plays it, auto-stopping at the chunk's end ([_chunkStopEffect]). Tapping
+  /// another chunk supersedes this one — the playhead moves to the new chunk,
+  /// so only one ever plays. No-op while capturing or when the transcript has
+  /// no saved source file.
   Future<bool> playChunk(int startMs, int endMs) async {
     if (isCapturing.value) return false;
-    final recs = recordings.value;
-    if (recs.isEmpty) return false;
-    final file = recs.first; // newest — the one this transcript came from
+    // Play the EXACT recording this transcript was produced from — not just the
+    // newest file — so the audio matches the transcribed words.
+    final path = transcriptSourceFile.value;
+    if (path == null || !File(path).existsSync()) return false;
     _chunkSeeking = true;
     try {
-      if (replayFilePath.value != file.path) {
-        await startReplay(file.path); // loads + begins playing from 0
+      if (replayFilePath.value != path) {
+        await startReplay(path); // loads + begins playing from 0
       }
       final durationMs = replayDurationMs.value;
       if (durationMs <= 0) return false;
@@ -319,6 +328,106 @@ class VaniController {
   Future<void> stopChunkPlayback() async {
     playingChunkStart.value = null;
     await stopReplay();
+  }
+
+  // --- Transcript persistence (JSON sidecar next to the WAV) ---
+
+  /// `recording_x.wav` → `recording_x.json`.
+  String _sidecarPath(String wavPath) => wavPath.endsWith('.wav')
+      ? '${wavPath.substring(0, wavPath.length - 4)}.json'
+      : '$wavPath.json';
+
+  /// True if [wavPath] has a stored transcript sidecar.
+  bool hasStoredTranscript(String wavPath) =>
+      File(_sidecarPath(wavPath)).existsSync();
+
+  /// Writes the current transcript (segments with timing, confidence, and
+  /// per-segment engine latency) plus session metadata next to [wavPath].
+  Future<void> _saveTranscriptSidecar(String wavPath) async {
+    try {
+      final segs = transcriptSegments.value;
+      var durationMs = segs.isEmpty ? 0 : segs.last.endMs;
+      try {
+        durationMs = _vani.processor.wavInfo(wavPath).durationMs;
+      } catch (_) {}
+      final data = <String, dynamic>{
+        'version': 1,
+        'audioFile': wavPath.split(Platform.pathSeparator).last,
+        'createdAtMs': DateTime.now().millisecondsSinceEpoch,
+        'sampleRate': selectedSampleRate.value,
+        'model': modelKind.value,
+        'durationMs': durationMs,
+        'totalInferenceMs': totalInferenceMs.value,
+        'segments': [
+          for (final s in segs)
+            {
+              'text': s.text,
+              'startMs': s.startMs,
+              'endMs': s.endMs,
+              'confidence': s.confidence,
+              'isFinal': s.isFinal,
+              'inferenceMs': s.inferenceMs,
+            },
+        ],
+      };
+      await File(_sidecarPath(wavPath)).writeAsString(
+        const JsonEncoder.withIndent('  ').convert(data),
+        flush: true,
+      );
+    } catch (_) {
+      // Sidecar is best-effort; a failure doesn't invalidate the recording.
+    }
+  }
+
+  /// Loads a recording's stored transcript into the workspace and marks it the
+  /// playable source (so chunk links play THIS recording). Clears the workspace
+  /// when the recording has no transcript. Returns true if one was loaded.
+  Future<bool> loadRecordingTranscript(String wavPath) async {
+    final file = File(_sidecarPath(wavPath));
+    if (!file.existsSync()) {
+      _liveSegments.clear();
+      transcriptSegments.value = const [];
+      partialSegment.value = null;
+      totalInferenceMs.value = 0;
+      liveTranscript.value = '';
+      transcriptSourceFile.value = null;
+      playingChunkStart.value = null;
+      return false;
+    }
+    try {
+      final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final raw = (data['segments'] as List?) ?? const [];
+      final segs = <plugin.TranscriptSegment>[
+        for (final e in raw)
+          plugin.TranscriptSegment(
+            text: (e['text'] as String?) ?? '',
+            startMs: (e['startMs'] as num?)?.toInt() ?? 0,
+            endMs: (e['endMs'] as num?)?.toInt() ?? 0,
+            confidence: (e['confidence'] as num?)?.toDouble() ?? 0.0,
+            isFinal: (e['isFinal'] as bool?) ?? true,
+            inferenceMs: (e['inferenceMs'] as num?)?.toInt() ?? 0,
+          ),
+      ];
+      _liveSegments
+        ..clear()
+        ..addAll(segs);
+      transcriptSegments.value = List.unmodifiable(segs);
+      partialSegment.value = null;
+      totalInferenceMs.value = (data['totalInferenceMs'] as num?)?.toInt() ?? 0;
+      liveTranscript.value = segs.map((s) => s.text.trim()).join(' ').trim();
+      transcriptSourceFile.value = wavPath;
+      playingChunkStart.value = null;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens a saved recording: loads its stored transcript into the workspace
+  /// and starts playback.
+  Future<void> openRecording(String wavPath) async {
+    await loadRecordingTranscript(wavPath);
+    await startReplay(wavPath);
   }
 
   Future<void> loadInputDevices() async {
@@ -410,8 +519,13 @@ class VaniController {
     isLoading.value = true;
     error.value = null;
     try {
+      // Always write a file when transcribing so the transcript's chunk links
+      // can play back exactly the audio that was transcribed (the transcript is
+      // useless to replay without its source recording).
+      final willTranscribe =
+          transcribeWhileRecording.value && modelLoaded.value;
       String? filePath;
-      if (saveToFile.value) {
+      if (saveToFile.value || willTranscribe) {
         final dir = _recordingsDir ?? await _getRecordingsDir();
         final ts = DateTime.now().millisecondsSinceEpoch;
         filePath = '${dir.path}/recording_$ts.wav';
@@ -442,6 +556,10 @@ class VaniController {
         transcriptSegments.value = const [];
         partialSegment.value = null;
         totalInferenceMs.value = 0;
+        // New transcript — the previous transcript's source no longer applies;
+        // it becomes playable again once this recording is finalized on stop.
+        transcriptSourceFile.value = null;
+        playingChunkStart.value = null;
         _transcriptSub = _vani
             .transcribeStream(
               _vani.audio.pcmStream.map((c) => c.pcmData),
@@ -491,9 +609,17 @@ class VaniController {
     try {
       final bytesWritten = await _session?.stop() ?? 0;
       _session = null;
-      if (recordingFilePath.value != null) {
+      final savedPath = recordingFilePath.value;
+      if (savedPath != null) {
         error.value = null;
         recordingFilePath.value = null;
+        // This finalized WAV is exactly the audio that was transcribed — make
+        // the transcript's chunk links play it, and persist the transcript as a
+        // JSON sidecar next to the WAV so it can be reopened later.
+        if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
+          transcriptSourceFile.value = savedPath;
+          await _saveTranscriptSidecar(savedPath);
+        }
         await refreshRecordings();
         if (bytesWritten == 0) {
           error.value = 'Recording saved, but no audio data was captured';
@@ -718,6 +844,17 @@ class VaniController {
       await stopReplay();
     }
     await file.delete();
+    // Remove the transcript sidecar too, and clear the workspace if it was
+    // showing this recording's transcript.
+    final sidecar = File(_sidecarPath(file.path));
+    if (sidecar.existsSync()) await sidecar.delete();
+    if (transcriptSourceFile.value == file.path) {
+      transcriptSourceFile.value = null;
+      transcriptSegments.value = const [];
+      _liveSegments.clear();
+      partialSegment.value = null;
+      playingChunkStart.value = null;
+    }
     await refreshRecordings();
   }
 
@@ -764,6 +901,7 @@ class VaniController {
     modelKind.dispose();
     modelDownloadProgress.dispose();
     liveTranscript.dispose();
+    transcriptSourceFile.dispose();
     transcribeWhileRecording.dispose();
     replaySpeed.dispose();
     inputDevices.dispose();
