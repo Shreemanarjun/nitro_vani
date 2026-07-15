@@ -4,6 +4,7 @@ import 'package:signals_flutter/signals_flutter.dart';
 import '../theme.dart';
 import '../vani_controller.dart';
 import 'common.dart';
+import 'model_picker.dart';
 import 'transcript_view.dart';
 import 'waveform.dart';
 
@@ -84,15 +85,15 @@ class RecorderCard extends StatelessWidget {
                         ],
                       ),
                     )
-                  else if (ctrl.modelKind.value != 'Whisper tiny.en')
+                  else
                     Align(
                       alignment: Alignment.centerLeft,
                       child: TextButton.icon(
                         onPressed: ctrl.isCapturing.value
                             ? null
-                            : ctrl.downloadAndUseWhisper,
-                        icon: const Icon(Icons.download, size: 16),
-                        label: const Text('Use Whisper tiny (~31 MB)'),
+                            : () => showModelPicker(context, ctrl),
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: const Text('Switch / add model'),
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,

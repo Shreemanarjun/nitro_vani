@@ -9,6 +9,8 @@ import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
+import 'model_catalog.dart';
+
 class VaniController {
   VaniController() {
     _init();
@@ -55,18 +57,27 @@ class VaniController {
   /// Energy threshold for live VAD tinting, in dBFS.
   static const double vadThresholdDb = -45.0;
 
-  // --- Transcription ---
+  // --- Transcription / models ---
   final modelLoaded = signal(false);
 
-  /// Which model is active: the bundled reference segmenter or whisper tiny.
+  /// Human label of the active model (for the header/status text).
   final modelKind = signal('Reference (bundled)');
 
-  /// Model download progress (0.0–1.0), or null when not downloading.
+  /// Id of the active model: a [kWhisperModels] id, 'custom', 'reference',
+  /// or null when none is loaded.
+  final activeModelId = signal<String?>(null);
+
+  /// Path of the loaded custom model, if [activeModelId] == 'custom'.
+  final customModelPath = signal<String?>(null);
+
+  /// Catalog ids currently downloaded on this device.
+  final installedModelIds = signal<Set<String>>(const {});
+
+  /// Download progress (0.0–1.0) of the model being fetched, or null.
   final modelDownloadProgress = signal<double?>(null);
 
-  /// Whisper tiny.en, quantized (~31 MB) — real on-device speech-to-text.
-  static const _whisperModelUrl =
-      'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin';
+  /// Id of the model currently downloading, or null (for per-row UI state).
+  final downloadingModelId = signal<String?>(null);
 
   /// Live transcript text accumulated during recording (from transcribeStream).
   final liveTranscript = signal('');
@@ -221,76 +232,153 @@ class VaniController {
     });
   }
 
-  /// Picks the best available model at startup:
-  ///  1. a previously-downloaded whisper model (real words on a whisper build);
-  ///  2. otherwise the bundled reference segmenter.
-  /// On a whisper-enabled native build the reference placeholder is not a valid
-  /// whisper model, so `loadModel` fails there — that's expected. Instead of
-  /// dead-ending, the whisper tiny model is auto-fetched in the background so
-  /// the app works on first launch (progress shows in the UI).
-  Future<void> _loadInitialModel() async {
+  // ── Model management (switch / download / custom) ──
+
+  Future<File> _modelFile(WhisperModel m) async {
     final dir = await getApplicationSupportDirectory();
-    final whisper = File('${dir.path}/ggml-tiny.en-q5_1.bin');
-    if (whisper.existsSync() && whisper.lengthSync() > 1000000) {
-      try {
-        modelLoaded.value = await _vani.speech.loadModel(whisper.path);
-        modelKind.value = 'Whisper tiny.en';
-        return;
-      } catch (_) {
-        // fall through to the bundled reference
-      }
+    return File('${dir.path}/${m.filename}');
+  }
+
+  Future<File> _modelPrefFile() async {
+    final dir = await getApplicationSupportDirectory();
+    return File('${dir.path}/model_pref.json');
+  }
+
+  /// Rescans which catalog models are downloaded on this device.
+  Future<void> refreshInstalledModels() async {
+    final dir = await getApplicationSupportDirectory();
+    final ids = <String>{};
+    for (final m in kWhisperModels) {
+      final f = File('${dir.path}/${m.filename}');
+      if (f.existsSync() && f.lengthSync() > 1000000) ids.add(m.id);
     }
+    installedModelIds.value = ids;
+  }
+
+  Future<void> _saveModelPref() async {
     try {
+      await (await _modelPrefFile()).writeAsString(
+        jsonEncode({
+          'activeId': activeModelId.value,
+          'customPath': customModelPath.value,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  /// Restores the last-used model at startup; otherwise loads the bundled
+  /// reference (non-whisper builds) or auto-fetches the default whisper model.
+  Future<void> _loadInitialModel() async {
+    await refreshInstalledModels();
+    try {
+      final pref = await _modelPrefFile();
+      if (pref.existsSync()) {
+        final data = jsonDecode(await pref.readAsString()) as Map<String, dynamic>;
+        final activeId = data['activeId'] as String?;
+        final customPath = data['customPath'] as String?;
+        if (activeId == 'custom' &&
+            customPath != null &&
+            File(customPath).existsSync()) {
+          await loadCustomModel(customPath);
+          if (modelLoaded.value) return;
+        }
+        final m = whisperModelById(activeId);
+        if (m != null && installedModelIds.value.contains(m.id)) {
+          await useModel(m);
+          if (modelLoaded.value) return;
+        }
+      }
+    } catch (_) {}
+
+    // Nothing stored — bundled reference (non-whisper) or auto-fetch default.
+    try {
+      final dir = await getApplicationSupportDirectory();
       final bytes = await rootBundle.load('assets/models/vani_reference.model');
       final file = File('${dir.path}/vani_reference.model');
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
       modelLoaded.value = await _vani.speech.loadModel(file.path);
       modelKind.value = 'Reference (bundled)';
+      activeModelId.value = 'reference';
     } catch (_) {
-      // Whisper-enabled build: the 5 KB placeholder isn't a real GGML model, so
-      // whisper rejects it. Auto-download the real tiny model in the background
-      // (the UI shows progress; if it fails, the user can retry via the button).
+      // Whisper build: the placeholder is rejected — fetch the default model.
       modelLoaded.value = false;
-      modelKind.value = 'Fetching Whisper tiny…';
-      unawaited(downloadAndUseWhisper());
+      modelKind.value = 'Fetching ${kWhisperModels.first.label}…';
+      unawaited(useModel(kWhisperModels.first));
     }
   }
 
-  /// Downloads whisper tiny.en (once) and loads it for real speech-to-text.
-  /// Note: real recognized text also requires the native library to be built
-  /// with `-DVANI_WITH_WHISPER=ON` (see README); otherwise the reference
-  /// segmenter runs regardless of which model file is loaded.
-  Future<void> downloadAndUseWhisper() async {
-    if (modelDownloadProgress.value != null) return;
+  /// Downloads [m] if needed, loads it, and makes it the active model.
+  Future<void> useModel(WhisperModel m) async {
+    if (modelDownloadProgress.value != null) return; // a download is in flight
     error.value = null;
+    final file = await _modelFile(m);
     try {
-      final dir = await getApplicationSupportDirectory();
-      final file = File('${dir.path}/ggml-tiny.en-q5_1.bin');
       if (!file.existsSync() || file.lengthSync() < 1000000) {
+        downloadingModelId.value = m.id;
         modelDownloadProgress.value = 0;
         final client = HttpClient();
-        final request = await client.getUrl(Uri.parse(_whisperModelUrl));
-        final response = await request.close();
-        final total = response.contentLength;
-        final sink = file.openWrite();
-        var received = 0;
-        await for (final chunk in response) {
-          received += chunk.length;
-          sink.add(chunk);
-          if (total > 0) modelDownloadProgress.value = received / total;
+        try {
+          final response = await (await client.getUrl(Uri.parse(m.url))).close();
+          final total = response.contentLength;
+          final sink = file.openWrite();
+          var received = 0;
+          await for (final chunk in response) {
+            received += chunk.length;
+            sink.add(chunk);
+            if (total > 0) modelDownloadProgress.value = received / total;
+          }
+          await sink.close();
+        } finally {
+          client.close();
+          modelDownloadProgress.value = null;
+          downloadingModelId.value = null;
         }
-        await sink.close();
-        client.close();
+        await refreshInstalledModels();
       }
-      modelDownloadProgress.value = null;
       modelLoaded.value = await _vani.speech.loadModel(file.path);
-      modelKind.value = 'Whisper tiny.en';
+      modelKind.value = '${m.label} · ${m.detail}';
+      activeModelId.value = m.id;
+      customModelPath.value = null;
+      await _saveModelPref();
     } catch (e) {
-      error.value = 'Whisper model download failed: $e';
+      error.value = 'Model “${m.label}” failed: $e';
       modelDownloadProgress.value = null;
-      if (!modelLoaded.value) modelKind.value = 'None — tap "Use Whisper tiny"';
+      downloadingModelId.value = null;
     }
   }
+
+  /// Loads a user-provided whisper model file (GGML/GGUF) from any path.
+  Future<void> loadCustomModel(String path) async {
+    error.value = null;
+    try {
+      modelLoaded.value = await _vani.speech.loadModel(path);
+      modelKind.value = 'Custom · ${path.split(Platform.pathSeparator).last}';
+      activeModelId.value = 'custom';
+      customModelPath.value = path;
+      await _saveModelPref();
+    } catch (e) {
+      error.value = 'Custom model failed to load: $e';
+    }
+  }
+
+  /// Deletes a downloaded catalog model. If it was active, unloads it.
+  Future<void> deleteModel(WhisperModel m) async {
+    final file = await _modelFile(m);
+    try {
+      if (file.existsSync()) file.deleteSync();
+    } catch (_) {}
+    await refreshInstalledModels();
+    if (activeModelId.value == m.id) {
+      _vani.speech.unloadModel();
+      modelLoaded.value = false;
+      modelKind.value = 'None';
+      activeModelId.value = null;
+      await _saveModelPref();
+    }
+  }
+
+  /// Back-compat: the old one-tap "Use Whisper tiny" fetches the default model.
+  Future<void> downloadAndUseWhisper() => useModel(kWhisperModels.first);
 
   /// Plays a transcript chunk from the paragraph links. A chunk's timestamps
   /// are ms from the start of [transcriptSourceFile] — the exact recording the
@@ -903,6 +991,10 @@ class VaniController {
     recordings.dispose();
     modelLoaded.dispose();
     modelKind.dispose();
+    activeModelId.dispose();
+    customModelPath.dispose();
+    installedModelIds.dispose();
+    downloadingModelId.dispose();
     modelDownloadProgress.dispose();
     liveTranscript.dispose();
     transcriptSourceFile.dispose();

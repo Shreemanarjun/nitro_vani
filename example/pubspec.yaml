@@ -49,6 +49,8 @@ dependencies:
   # Lightweight inline markdown formatter (bold/italic/links) with a tappable
   # link callback — renders transcript audio-chunks as links.
   textf: ^1.2.4
+  # Native file picker for loading a custom whisper model file.
+  file_selector: ^1.0.3
 
 dev_dependencies:
   flutter_test:
