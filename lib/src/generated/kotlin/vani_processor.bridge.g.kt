@@ -116,6 +116,63 @@ data class LevelInfo(val rms: Double, val peak: Double) {
 }
 
 @androidx.annotation.Keep
+data class AudioInfo(val sampleRate: Long, val channels: Long, val durationMs: Long, val totalFrames: Long, val format: String) {
+    companion object {
+        @JvmStatic fun decodeFrom(buf: java.nio.ByteBuffer): AudioInfo {
+            val sampleRate = buf.long
+            val channels = buf.long
+            val durationMs = buf.long
+            val totalFrames = buf.long
+            val format = { val len = buf.int; val b = ByteArray(len); buf.get(b); b.toString(Charsets.UTF_8) }()
+            return AudioInfo(sampleRate, channels, durationMs, totalFrames, format)
+        }
+        @JvmStatic fun decode(bytes: ByteArray): AudioInfo {
+            val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            buf.position(4) // skip 4-byte length prefix
+            return decodeFrom(buf)
+        }
+        @Suppress("UNCHECKED_CAST")
+        @JvmStatic fun fromJson(map: Map<String, Any?>): AudioInfo = AudioInfo(
+                sampleRate = (map["sampleRate"] as Number).toLong(),
+                channels = (map["channels"] as Number).toLong(),
+                durationMs = (map["durationMs"] as Number).toLong(),
+                totalFrames = (map["totalFrames"] as Number).toLong(),
+                format = map["format"] as String
+        )
+        // Thread-local encode buffers — avoids allocation per bridge call.
+        val _tlsOut = ThreadLocal.withInitial { java.io.ByteArrayOutputStream(68) }
+        val _tlsBuf = ThreadLocal.withInitial { java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN) }
+    }
+
+    fun writeFieldsTo(out: java.io.ByteArrayOutputStream, buf: java.nio.ByteBuffer) {
+        fun writeInt(v: Long) { buf.clear(); buf.putLong(v); out.write(buf.array()) }
+        fun writeInt32(v: Int) { buf.clear(); buf.putInt(v); out.write(buf.array(), 0, 4) }
+        fun writeDouble(v: Double) { buf.clear(); buf.putDouble(v); out.write(buf.array()) }
+        fun writeBool(v: Boolean) { out.write(if (v) 1 else 0) }
+        fun writeString(v: String) { val b = v.toByteArray(Charsets.UTF_8); writeInt32(b.size); out.write(b) }
+        writeInt(sampleRate.toLong())
+        writeInt(channels.toLong())
+        writeInt(durationMs.toLong())
+        writeInt(totalFrames.toLong())
+        writeString(format)
+    }
+
+    fun encode(): ByteArray {
+        val out = _tlsOut.get()!!.also { it.reset() }
+        val buf = _tlsBuf.get()!!
+        writeFieldsTo(out, buf)
+        val payload = out.toByteArray()
+        val lenBuf = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        lenBuf.putInt(payload.size)
+        return lenBuf.array() + payload
+    }
+
+    // --- toJson/fromJson for Map<String, AudioInfo> support ---
+    fun toJson(): Map<String, Any?> = mapOf("sampleRate" to sampleRate, "channels" to channels, "durationMs" to durationMs, "totalFrames" to totalFrames, "format" to format)
+
+}
+
+@androidx.annotation.Keep
 data class NitroNullableInt(val hasValue: Boolean, val value: Long) {
     companion object {
         @JvmStatic fun decodeFrom(buf: java.nio.ByteBuffer): NitroNullableInt {
@@ -455,6 +512,10 @@ interface HybridVaniProcessorSpec {
     fun detectSpeechFile(path: String, windowMs: Long, thresholdDb: Double): java.nio.ByteBuffer
     // source: vani_processor.native.dart:123
     fun computeMelSpectrogram(pcm: java.nio.ByteBuffer, sampleRate: Long, fftSize: Long, hopSize: Long, melBands: Long): java.nio.ByteBuffer
+    // source: vani_processor.native.dart:136
+    fun getAudioInfo(path: String): AudioInfo
+    // source: vani_processor.native.dart:143
+    suspend fun transcodeToWav(inPath: String, outPath: String, sampleRate: Long): Long
 }
 
 @Keep
@@ -653,5 +714,28 @@ object VaniProcessorJniBridge {
     @JvmStatic fun computeMelSpectrogram_call(instanceId: Long, pcm: java.nio.ByteBuffer, sampleRate: Long, fftSize: Long, hopSize: Long, melBands: Long): java.nio.ByteBuffer {
         val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
         return impl.computeMelSpectrogram(pcm, sampleRate, fftSize, hopSize, melBands)
+    }
+    // source: vani_processor.native.dart:136
+    @JvmStatic fun getAudioInfo_call(instanceId: Long, path: String): ByteArray {
+        val impl = _implementations[instanceId] ?: throw IllegalStateException("VaniProcessor instance $instanceId not registered")
+        val result = impl.getAudioInfo(path)
+        return result.encode()
+    }
+    // source: vani_processor.native.dart:143
+    @JvmStatic fun transcodeToWav_call(instanceId: Long, inPath: String, outPath: String, sampleRate: Long, errPtr: Long, dartPort: Long) {
+        val impl = _implementations[instanceId] ?: run {
+            reportNativeAsyncError(errPtr, "IllegalStateException", "No implementation registered for instance")
+            postNullToPort(dartPort)
+            return
+        }
+        _asyncExecutor.execute {
+            try {
+            val result = runBlocking { impl.transcodeToWav(inPath, outPath, sampleRate) }
+            postInt64ToPort(dartPort, result.toLong())
+            } catch (e: Throwable) {
+                reportNativeAsyncError(errPtr, e.javaClass.simpleName, e.message ?: "An unknown native exception occurred.")
+                postNullToPort(dartPort)
+            }
+        }
     }
 }

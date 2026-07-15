@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'vani_audio.native.dart';
@@ -58,6 +59,30 @@ class NitroVani {
 
 /// A live recording started via [NitroVani.startRecording].
 extension NitroVaniStreaming on NitroVani {
+  /// Transcribes an audio file of ANY supported format (WAV / MP3 / FLAC).
+  /// WAV goes straight to [VaniSpeech.transcribeFile]; other formats are first
+  /// decoded to a temporary 16-bit WAV via [VaniProcessor.transcodeToWav], then
+  /// transcribed and the temp file removed. Requires a loaded model.
+  Future<Transcript> transcribeAudioFile(
+    String path, {
+    String language = 'auto',
+    int sampleRate = 16000,
+  }) async {
+    if (path.toLowerCase().endsWith('.wav')) {
+      return speech.transcribeFile(path, language);
+    }
+    final tmp = '${Directory.systemTemp.path}'
+        '/vani_decode_${DateTime.now().microsecondsSinceEpoch}.wav';
+    await processor.transcodeToWav(path, tmp, sampleRate);
+    try {
+      return await speech.transcribeFile(tmp, language);
+    } finally {
+      try {
+        File(tmp).deleteSync();
+      } catch (_) {}
+    }
+  }
+
   /// Real-time transcription of an arbitrary PCM stream (e.g.
   /// `vani.audio.pcmStream` during capture, or your own source): feeds each
   /// chunk into [VaniSpeech] and yields recognized segments live.

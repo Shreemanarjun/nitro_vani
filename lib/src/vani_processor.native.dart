@@ -127,6 +127,20 @@ abstract class VaniProcessor extends HybridObject {
     int hopSize,
     int melBands,
   );
+
+  // ── Any-format decode (WAV / MP3 / FLAC / OGG via miniaudio) ──
+
+  /// Reads format/duration metadata from any supported audio file
+  /// (WAV, MP3, FLAC, OGG). Throws if the file can't be opened or the format
+  /// isn't recognized.
+  AudioInfo getAudioInfo(String path);
+
+  /// Decodes any supported audio file into a 16-bit mono PCM WAV at
+  /// [sampleRate], written to [outPath]. Resolves with the number of PCM
+  /// frames written. Lets non-WAV files be replayed or transcribed by the
+  /// rest of the WAV-based pipeline.
+  @nitroNativeAsync
+  Future<int> transcodeToWav(String inPath, String outPath, int sampleRate);
 }
 
 @hybridRecord
@@ -150,4 +164,20 @@ class LevelInfo {
   final double rms; // 0.0–1.0
   final double peak; // 0.0–1.0
   const LevelInfo({required this.rms, required this.peak});
+}
+
+@hybridRecord
+class AudioInfo {
+  final int sampleRate;
+  final int channels;
+  final int durationMs;
+  final int totalFrames;
+  final String format; // "wav" | "mp3" | "flac" | "ogg" | "unknown"
+  const AudioInfo({
+    required this.sampleRate,
+    required this.channels,
+    required this.durationMs,
+    required this.totalFrames,
+    required this.format,
+  });
 }

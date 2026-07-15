@@ -484,6 +484,60 @@ void main() {
     File(path).deleteSync();
   });
 
+  // Any-format decode (miniaudio). Provisioned with real MP3/FLAC files via:
+  //   --dart-define=DECODE_MP3=/abs/jfk.mp3 --dart-define=DECODE_FLAC=/abs/jfk.flac
+  // Skips per-format when not provided.
+  test('getAudioInfo + transcodeToWav decode non-WAV audio', () async {
+    const cases = {
+      'mp3': String.fromEnvironment('DECODE_MP3'),
+      'flac': String.fromEnvironment('DECODE_FLAC'),
+    };
+    for (final entry in cases.entries) {
+      final path = entry.value;
+      if (path.isEmpty || !File(path).existsSync()) continue;
+
+      final info = vani.processor.getAudioInfo(path);
+      expect(info.sampleRate, greaterThan(0), reason: '${entry.key} sampleRate');
+      expect(info.channels, greaterThanOrEqualTo(1));
+      expect(info.durationMs, greaterThan(500), reason: '${entry.key} duration');
+      expect(info.format, entry.key);
+      expect(info.totalFrames, greaterThan(0));
+
+      final outPath = tmpPath('decoded_${entry.key}.wav');
+      final frames =
+          await vani.processor.transcodeToWav(path, outPath, 16000);
+      expect(frames, greaterThan(0), reason: '${entry.key} transcode frames');
+
+      final wav = vani.processor.wavInfo(outPath);
+      expect(wav.sampleRate, 16000);
+      expect(wav.channels, 1);
+      expect(wav.bitsPerSample, 16);
+      expect(wav.durationMs, closeTo(info.durationMs, 300),
+          reason: '${entry.key}: decoded WAV duration should match the source');
+      File(outPath).deleteSync();
+    }
+  });
+
+  // End-to-end: transcribe a non-WAV file via the facade (decode → transcribe).
+  // Provisioned with MODEL_PATH + DECODE_MP3.
+  test('transcribeAudioFile transcribes non-WAV audio', () async {
+    const modelPath = String.fromEnvironment('MODEL_PATH');
+    const mp3 = String.fromEnvironment('DECODE_MP3');
+    if (modelPath.isEmpty || mp3.isEmpty || !File(mp3).existsSync()) return;
+    bool loaded;
+    try {
+      loaded = await vani.speech.loadModel(modelPath);
+    } catch (_) {
+      return; // non-whisper build
+    }
+    expect(loaded, isTrue);
+    final transcript = await vani.transcribeAudioFile(mp3, language: 'en');
+    expect(transcript.fullText.trim(), isNotEmpty,
+        reason: 'decoded MP3 should transcribe to real words');
+    expect(RegExp(r'[a-zA-Z]').hasMatch(transcript.fullText), isTrue);
+    vani.speech.unloadModel();
+  });
+
   test('detectSpeechFile matches the buffer variant', () async {
     final tone = sinePcm(ms: 500, amplitude: 0.5);
     final pcm = Uint8List(tone.length * 2)

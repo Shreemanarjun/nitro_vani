@@ -140,7 +140,7 @@ class _VaniSpeechImpl extends VaniSpeech {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_speech',
-      'd044374c80dd5efe',
+      '452d58a2f3a2f10e',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_speech_nitro_bridge_checksum',

@@ -20,13 +20,15 @@ public struct TranscriptSegment: NitroEncodable {
   public var endMs: Int64
   public var confidence: Double
   public var isFinal: Bool
+  public var inferenceMs: Int64
 
-  public init(text: String, startMs: Int64, endMs: Int64, confidence: Double, isFinal: Bool) {
+  public init(text: String, startMs: Int64, endMs: Int64, confidence: Double, isFinal: Bool, inferenceMs: Int64) {
     self.text = text
     self.startMs = startMs
     self.endMs = endMs
     self.confidence = confidence
     self.isFinal = isFinal
+    self.inferenceMs = inferenceMs
   }
 
   public static func fromNative(_ ptr: UnsafeMutablePointer<UInt8>) -> TranscriptSegment {
@@ -40,6 +42,7 @@ public struct TranscriptSegment: NitroEncodable {
       endMs: r.readInt(),
       confidence: r.readDouble(),
       isFinal: r.readBool(),
+      inferenceMs: r.readInt(),
     )
   }
 
@@ -49,6 +52,7 @@ public struct TranscriptSegment: NitroEncodable {
     writer.writeInt(endMs)
     writer.writeDouble(confidence)
     writer.writeBool(isFinal)
+    writer.writeInt(inferenceMs)
   }
 
   public func toNative() -> UnsafeMutablePointer<UInt8>? {

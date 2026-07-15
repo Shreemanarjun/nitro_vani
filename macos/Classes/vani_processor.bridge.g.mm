@@ -17,7 +17,7 @@ NITRO_EXPORT uint32_t vani_processor_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_processor_nitro_bridge_checksum(void) {
-    return "9ca376451a3e714c";
+    return "5950c4522f577ec2";
 }
 NITRO_EXPORT intptr_t vani_processor_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);
@@ -530,6 +530,44 @@ uint8_t* vani_processor_compute_mel_spectrogram(int64_t instanceId, uint8_t* pcm
     } catch (...) {
         _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
         return nullptr;
+    }
+}
+
+void* vani_processor_get_audio_info(int64_t instanceId, const char* path, NitroError* _nitro_err) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }  // S8: clear slot
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) { _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered. Call vani_processor_register_factory() or vani_processor_register_impl()."); return nullptr; }
+    try {
+        NitroCppBuffer _res = _impl->getAudioInfo(std::string(path));
+        return (uint8_t*)_res.data;
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        return nullptr;
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        return nullptr;
+    }
+}
+
+void vani_processor_transcode_to_wav(int64_t instanceId, const char* inPath, const char* outPath, int64_t sampleRate, NitroError* _nitro_err, int64_t dart_port) {
+    if (_nitro_err) { _nitro_err->hasError = 0; }
+    auto _impl = _nitro_get_instance(instanceId);
+    if (!_impl) {
+        _nitro_out_err(_nitro_err, "NotInitialized", "No C++ implementation registered.");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+        return;
+    }
+    try {
+        _impl->transcodeToWav(std::string(inPath), std::string(outPath), sampleRate, _nitro_err, dart_port);
+    } catch (const std::exception& e) {
+        _nitro_out_err(_nitro_err, "CppException", e.what());
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
+    } catch (...) {
+        _nitro_out_err(_nitro_err, "CppException", "Unknown C++ exception");
+        Dart_CObject _err = { Dart_CObject_kNull };
+        Dart_PostCObject_DL(dart_port, &_err);
     }
 }
 

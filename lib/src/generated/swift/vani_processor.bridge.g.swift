@@ -90,6 +90,50 @@ public struct LevelInfo: NitroEncodable {
   }
 }
 
+public struct AudioInfo: NitroEncodable {
+  public var sampleRate: Int64
+  public var channels: Int64
+  public var durationMs: Int64
+  public var totalFrames: Int64
+  public var format: String
+
+  public init(sampleRate: Int64, channels: Int64, durationMs: Int64, totalFrames: Int64, format: String) {
+    self.sampleRate = sampleRate
+    self.channels = channels
+    self.durationMs = durationMs
+    self.totalFrames = totalFrames
+    self.format = format
+  }
+
+  public static func fromNative(_ ptr: UnsafeMutablePointer<UInt8>) -> AudioInfo {
+    return fromReader(NitroRecordReader(ptr: ptr))
+  }
+
+  public static func fromReader(_ r: NitroRecordReader) -> AudioInfo {
+    return AudioInfo(
+      sampleRate: r.readInt(),
+      channels: r.readInt(),
+      durationMs: r.readInt(),
+      totalFrames: r.readInt(),
+      format: r.readString(),
+    )
+  }
+
+  public func writeFields(_ writer: NitroRecordWriter) {
+    writer.writeInt(sampleRate)
+    writer.writeInt(channels)
+    writer.writeInt(durationMs)
+    writer.writeInt(totalFrames)
+    writer.writeString(format)
+  }
+
+  public func toNative() -> UnsafeMutablePointer<UInt8>? {
+    let writer = NitroRecordWriter()
+    writeFields(writer)
+    return writer.toNative()
+  }
+}
+
 /**
  * Protocol for the VaniProcessor module (NativeImpl.cpp).
  * Conform to this in your Swift/ObjC++ source code if you want
@@ -116,6 +160,8 @@ public protocol HybridVaniProcessorProtocol: AnyObject {
     func computePeaks(path: String, buckets: Int64) -> [Float]
     func detectSpeechFile(path: String, windowMs: Int64, thresholdDb: Double) -> Data
     func computeMelSpectrogram(pcm: Data, sampleRate: Int64, fftSize: Int64, hopSize: Int64, melBands: Int64) -> [Float]
+    func getAudioInfo(path: String) -> AudioInfo
+    func transcodeToWav(inPath: String, outPath: String, sampleRate: Int64) async throws -> Int64
 }
 
 public class VaniProcessorRegistry {

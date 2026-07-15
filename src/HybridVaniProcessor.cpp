@@ -29,6 +29,10 @@
 #include <unistd.h>
 #endif
 
+// Decoder-only miniaudio (WAV/MP3/FLAC) for getAudioInfo()/transcodeToWav().
+// The implementation is compiled once in third_party/miniaudio_decoder_impl.cpp.
+#include "third_party/miniaudio_config.h"
+
 namespace {
 
 // ── WAV container helpers ────────────────────────────────────────────────────
@@ -145,6 +149,17 @@ FilePtr openFile(const std::string& path, const char* mode) {
         throw std::runtime_error("Cannot open '" + path + "': " + std::strerror(errno));
     }
     return FilePtr(fp);
+}
+
+// Lower-cased file extension (for AudioInfo.format), or "unknown".
+std::string extFormat(const std::string& path) {
+    const size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= path.size()) return "unknown";
+    std::string ext = path.substr(dot + 1);
+    for (char& c : ext) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    }
+    return ext;
 }
 
 // ── DSP helpers ──────────────────────────────────────────────────────────────
@@ -368,6 +383,92 @@ public:
         info.durationMs =
             byteRate == 0 ? 0 : (int64_t)((uint64_t)wav.dataBytes * 1000 / byteRate);
         return info.toNativeBuffer();
+    }
+
+    // ── Any-format decode (WAV / MP3 / FLAC via miniaudio) ──
+
+    NitroCppBuffer getAudioInfo(const std::string& path) override {
+        ma_decoder decoder;
+        // format s16, channels/rate 0 → report the file's NATIVE layout.
+        ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
+        if (ma_decoder_init_file(path.c_str(), &config, &decoder) != MA_SUCCESS) {
+            throw std::runtime_error("Cannot decode audio file: " + path);
+        }
+        ma_uint64 totalFrames = 0;
+        ma_decoder_get_length_in_pcm_frames(&decoder, &totalFrames);
+        const ma_uint32 sr = decoder.outputSampleRate;
+        const ma_uint32 ch = decoder.outputChannels;
+        ma_decoder_uninit(&decoder);
+
+        AudioInfo info;
+        info.sampleRate = (int64_t)sr;
+        info.channels = (int64_t)ch;
+        info.totalFrames = (int64_t)totalFrames;
+        info.durationMs = sr == 0 ? 0 : (int64_t)(totalFrames * 1000 / sr);
+        info.format = extFormat(path);
+        return info.toNativeBuffer();
+    }
+
+    void transcodeToWav(const std::string& inPath, const std::string& outPath,
+                        int64_t sampleRate, NitroError* _nitro_err,
+                        int64_t dartPort) override {
+        std::thread([inPath, outPath, sampleRate, _nitro_err, dartPort] {
+            try {
+                if (sampleRate <= 0) {
+                    throw std::runtime_error("transcodeToWav: sampleRate must be > 0");
+                }
+                // Decode to 16-bit MONO at the requested rate.
+                ma_decoder decoder;
+                ma_decoder_config config = ma_decoder_config_init(
+                    ma_format_s16, 1, (ma_uint32)sampleRate);
+                if (ma_decoder_init_file(inPath.c_str(), &config, &decoder) !=
+                    MA_SUCCESS) {
+                    throw std::runtime_error("Cannot decode audio file: " + inPath);
+                }
+                struct DecoderCloser {
+                    ma_decoder* d;
+                    ~DecoderCloser() { ma_decoder_uninit(d); }
+                } closer{&decoder};
+
+                auto out = openFile(outPath, "wb");
+                uint8_t header[kWavHeaderSize];
+                buildWavHeader(header, (uint32_t)sampleRate, 1, 16, 0); // patched below
+                if (std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
+                    kWavHeaderSize) {
+                    throw std::runtime_error("transcodeToWav: header write failed");
+                }
+
+                std::vector<int16_t> buf(8192);
+                uint64_t totalFrames = 0;
+                while (true) {
+                    ma_uint64 got = 0;
+                    const ma_result r = ma_decoder_read_pcm_frames(
+                        &decoder, buf.data(), buf.size(), &got);
+                    if (got > 0) {
+                        if (std::fwrite(buf.data(), sizeof(int16_t), (size_t)got,
+                                        out.get()) != (size_t)got) {
+                            throw std::runtime_error("transcodeToWav: write failed");
+                        }
+                        totalFrames += got;
+                    }
+                    if (r != MA_SUCCESS || got == 0) break; // EOF (MA_AT_END) or error
+                }
+
+                // Patch the header now that the length is known.
+                const uint32_t dataBytes = (uint32_t)(totalFrames * 2);
+                buildWavHeader(header, (uint32_t)sampleRate, 1, 16, dataBytes);
+                if (std::fflush(out.get()) != 0 ||
+                    std::fseek(out.get(), 0, SEEK_SET) != 0 ||
+                    std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
+                        kWavHeaderSize) {
+                    throw std::runtime_error("transcodeToWav: header patch failed");
+                }
+                postInt64(dartPort, (int64_t)totalFrames);
+            } catch (const std::exception& e) {
+                fillError(_nitro_err, "IOError", e.what());
+                postNull(dartPort);
+            }
+        }).detach();
     }
 
     NitroCppBuffer wavReadPcm(const std::string& path) override {

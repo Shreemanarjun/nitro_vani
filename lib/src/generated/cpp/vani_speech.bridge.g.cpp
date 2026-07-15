@@ -17,7 +17,7 @@ NITRO_EXPORT uint32_t vani_speech_nitro_abi_version(void) {
     return 1;
 }
 NITRO_EXPORT const char* vani_speech_nitro_bridge_checksum(void) {
-    return "d044374c80dd5efe";
+    return "452d58a2f3a2f10e";
 }
 NITRO_EXPORT intptr_t vani_speech_init_dart_api_dl(void* data) {
     return Dart_InitializeApiDL(data);

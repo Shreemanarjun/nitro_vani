@@ -52,6 +52,33 @@ extension LevelInfoRecordExt on LevelInfo {
   }
 }
 
+extension AudioInfoRecordExt on AudioInfo {
+  static AudioInfo fromNative(Pointer<Uint8> ptr) =>
+      fromReader(RecordReader.fromNative(ptr));
+
+  static AudioInfo fromReader(RecordReader r) => AudioInfo(
+    sampleRate: r.readInt(),
+    channels: r.readInt(),
+    durationMs: r.readInt(),
+    totalFrames: r.readInt(),
+    format: r.readString(),
+  );
+
+  void writeFields(RecordWriter writer) {
+    writer.writeInt(sampleRate);
+    writer.writeInt(channels);
+    writer.writeInt(durationMs);
+    writer.writeInt(totalFrames);
+    writer.writeString(format);
+  }
+
+  Pointer<Uint8> toNative(Allocator alloc) {
+    final writer = RecordWriter();
+    writeFields(writer);
+    return writer.toNative(alloc);
+  }
+}
+
 class _VaniProcessorImpl extends VaniProcessor {
   final DynamicLibrary _dylib;
   static final _instances = <String, _VaniProcessorImpl>{};
@@ -134,7 +161,7 @@ class _VaniProcessorImpl extends VaniProcessor {
     }
     NitroRuntime.checkLinkChecksum(
       'vani_processor',
-      '9ca376451a3e714c',
+      '5950c4522f577ec2',
       () => _dylib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'vani_processor_nitro_bridge_checksum',
@@ -514,6 +541,39 @@ class _VaniProcessorImpl extends VaniProcessor {
           Pointer<NitroErrorFfi>,
         )
       >('vani_processor_compute_mel_spectrogram');
+  late final Pointer<Uint8> Function(int, Pointer<Utf8>, Pointer<NitroErrorFfi>)
+  _getAudioInfoPtr = _dylib
+      .lookupFunction<
+        Pointer<Uint8> Function(Int64, Pointer<Utf8>, Pointer<NitroErrorFfi>),
+        Pointer<Uint8> Function(int, Pointer<Utf8>, Pointer<NitroErrorFfi>)
+      >('vani_processor_get_audio_info');
+  late final void Function(
+    int,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    int,
+    Pointer<NitroErrorFfi>,
+    int,
+  )
+  _transcodeToWavPtr = _dylib
+      .lookupFunction<
+        Void Function(
+          Int64,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Int64,
+          Pointer<NitroErrorFfi>,
+          Int64,
+        ),
+        void Function(
+          int,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          int,
+          Pointer<NitroErrorFfi>,
+          int,
+        )
+      >('vani_processor_transcode_to_wav');
   // ignore: unused_field
   late final Pointer<NitroErrorFfi> Function() _getErrorPtr = _dylib
       .lookupFunction<
@@ -1004,6 +1064,58 @@ class _VaniProcessorImpl extends VaniProcessor {
       }),
       methodName: 'computeMelSpectrogram',
     );
+  }
+
+  @override
+  AudioInfo getAudioInfo(String path) {
+    checkDisposed();
+    return NitroRuntime.callSync(
+      () => withArena((arena) {
+        final res = _getAudioInfoPtr(
+          _instanceId,
+          path.toNativeUtf8(allocator: arena),
+          _nitroErr,
+        );
+        NitroRuntime.throwIfOutParamError(_nitroErr, nativeFree: _nitroFree);
+        final AudioInfo decoded;
+        try {
+          decoded = AudioInfoRecordExt.fromNative(res);
+        } finally {
+          _nitroFree(res);
+        }
+        return decoded;
+      }),
+      methodName: 'getAudioInfo',
+    );
+  }
+
+  @override
+  Future<int> transcodeToWav(String inPath, String outPath, int sampleRate) {
+    checkDisposed();
+    final arena = Arena();
+    final _nitroErr = calloc<NitroErrorFfi>();
+    try {
+      return NitroRuntime.openNativeAsync<int>(
+        call: (port) => _transcodeToWavPtr(
+          _instanceId,
+          inPath.toNativeUtf8(allocator: arena),
+          outPath.toNativeUtf8(allocator: arena),
+          sampleRate,
+          _nitroErr,
+          port,
+        ),
+        unpack: (raw) {
+          NitroRuntime.throwIfOutParamErrorAndFree(
+            _nitroErr,
+            nativeFree: _nitroFree,
+          );
+          return ((raw) => raw as int)(raw);
+        },
+        methodName: 'transcodeToWav',
+      );
+    } finally {
+      arena.releaseAll();
+    }
   }
 }
 

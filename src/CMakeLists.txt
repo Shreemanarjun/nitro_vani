@@ -4,7 +4,7 @@ project(nitro_vani_library VERSION 0.0.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(NITRO_NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/native")
-# NITRO_LINK_SPEC_CHECKSUM 93dbeb3fc41f835a
+# NITRO_LINK_SPEC_CHECKSUM 8860883b5a5752ec
 set(GENERATED_CPP "${CMAKE_CURRENT_SOURCE_DIR}/../lib/src/generated/cpp")
 
 add_library(vani_permission SHARED
@@ -43,6 +43,9 @@ if(DEFINED NITRO_IMPL_SRC_vani_processor)
 else()
   target_sources(vani_processor PRIVATE "HybridVaniProcessor.cpp")
 endif()
+# Decoder-only miniaudio (WAV/MP3/FLAC) — device-free, so it builds on every
+# platform for getAudioInfo()/transcodeToWav().
+target_sources(vani_processor PRIVATE "third_party/miniaudio_decoder_impl.cpp")
 target_include_directories(vani_processor PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../lib/src/generated/cpp"

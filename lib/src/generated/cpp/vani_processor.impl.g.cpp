@@ -143,6 +143,18 @@ public:
         throw std::runtime_error("Not implemented: computeMelSpectrogram");
         // return { nullptr, 0 };
     }
+
+    NitroCppBuffer getAudioInfo(const std::string& path) override {
+        // TODO: implement getAudioInfo
+        throw std::runtime_error("Not implemented: getAudioInfo");
+        // return { nullptr, 0 };
+    }
+
+    void transcodeToWav(const std::string& inPath, const std::string& outPath, int64_t sampleRate, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        throw std::runtime_error("Not implemented: transcodeToWav");
+    }
 };
 
 // ── Registration ─────────────────────────────────────────────────────────────
