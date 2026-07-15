@@ -225,8 +225,9 @@ class VaniController {
   ///  1. a previously-downloaded whisper model (real words on a whisper build);
   ///  2. otherwise the bundled reference segmenter.
   /// On a whisper-enabled native build the reference placeholder is not a valid
-  /// whisper model, so `loadModel` fails there — that's expected, and the UI
-  /// then guides the user to "Use Whisper tiny" to fetch a real model.
+  /// whisper model, so `loadModel` fails there — that's expected. Instead of
+  /// dead-ending, the whisper tiny model is auto-fetched in the background so
+  /// the app works on first launch (progress shows in the UI).
   Future<void> _loadInitialModel() async {
     final dir = await getApplicationSupportDirectory();
     final whisper = File('${dir.path}/ggml-tiny.en-q5_1.bin');
@@ -246,10 +247,12 @@ class VaniController {
       modelLoaded.value = await _vani.speech.loadModel(file.path);
       modelKind.value = 'Reference (bundled)';
     } catch (_) {
-      // A whisper-enabled build rejects the placeholder — not an error;
-      // prompt the user to download a real model instead.
+      // Whisper-enabled build: the 5 KB placeholder isn't a real GGML model, so
+      // whisper rejects it. Auto-download the real tiny model in the background
+      // (the UI shows progress; if it fails, the user can retry via the button).
       modelLoaded.value = false;
-      modelKind.value = 'None — tap "Use Whisper tiny"';
+      modelKind.value = 'Fetching Whisper tiny…';
+      unawaited(downloadAndUseWhisper());
     }
   }
 
@@ -285,6 +288,7 @@ class VaniController {
     } catch (e) {
       error.value = 'Whisper model download failed: $e';
       modelDownloadProgress.value = null;
+      if (!modelLoaded.value) modelKind.value = 'None — tap "Use Whisper tiny"';
     }
   }
 
