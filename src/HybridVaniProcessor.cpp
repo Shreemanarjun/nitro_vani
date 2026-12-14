@@ -465,9 +465,11 @@ public:
                 if (std::fflush(out.get()) != 0 ||
                     std::fseek(out.get(), 0, SEEK_SET) != 0 ||
                     std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
-                        kWavHeaderSize) {
+                        kWavHeaderSize ||
+                    std::fflush(out.get()) != 0) {
                     throw std::runtime_error("transcodeToWav: header patch failed");
                 }
+                out.reset(); // close + flush before waking Dart
                 postInt64(dartPort, (int64_t)totalFrames);
             } catch (const std::exception& e) {
                 // `out` is already closed (scope exit): drop the truncated file.
@@ -681,6 +683,10 @@ public:
                     }
                     remaining -= got;
                 }
+                if (std::fflush(out.get()) != 0) {
+                    throw std::runtime_error("trimWav: flush failed");
+                }
+                out.reset(); // close before waking Dart
                 postInt64(dartPort, (int64_t)rangeBytes);
             } catch (const std::exception& e) {
                 // `out` is already closed (scope exit): drop the truncated file.
@@ -757,6 +763,7 @@ public:
                     std::fflush(out.get()) != 0) {
                     throw std::runtime_error("appendWav: header patch failed");
                 }
+                out.reset(); // close before waking Dart
                 postInt64(dartPort, (int64_t)newBytes);
             } catch (const std::exception& e) {
                 fillError(_nitro_err, "IOError", e.what());

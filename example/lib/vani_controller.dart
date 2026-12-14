@@ -344,6 +344,7 @@ class VaniController {
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
       if (_disposed) return;
       final loaded = await _vani.speech.loadModel(file.path);
+      _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
       modelKind.value = 'Reference (bundled)';
@@ -356,6 +357,15 @@ class VaniController {
       modelKind.value = 'Fetching ${kWhisperModels.first.label}…';
       unawaited(useModel(kWhisperModels.first));
     }
+  }
+
+  /// Unloads a model that finished loading after this controller was disposed,
+  /// so the shared native singleton doesn't retain it with no owner left.
+  void _unloadIfDisposed(bool loaded) {
+    if (!_disposed || !loaded) return;
+    try {
+      _vani.speech.unloadModel();
+    } catch (_) {}
   }
 
   /// Downloads [m] if needed, loads it, and makes it the active model.
@@ -395,14 +405,26 @@ class VaniController {
           final part = File('${file.path}.part');
           final sink = part.openWrite();
           var received = 0;
-          await for (final chunk in response) {
-            if (_disposed) return;
-            received += chunk.length;
-            sink.add(chunk);
-            if (total > 0) modelDownloadProgress.value = received / total;
+          var cancelled = false;
+          try {
+            await for (final chunk in response) {
+              if (_disposed) {
+                cancelled = true;
+                break;
+              }
+              received += chunk.length;
+              sink.add(chunk);
+              if (total > 0) modelDownloadProgress.value = received / total;
+            }
+          } finally {
+            await sink.close();
           }
-          await sink.close();
-          if (_disposed) return;
+          if (cancelled || _disposed) {
+            try {
+              if (part.existsSync()) await part.delete();
+            } catch (_) {}
+            return;
+          }
           if (total > 0 && received != total) {
             await part.delete();
             throw HttpException('incomplete download ($received/$total bytes)');
@@ -420,6 +442,7 @@ class VaniController {
         if (_disposed) return;
       }
       final loaded = await _vani.speech.loadModel(file.path);
+      _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
       modelKind.value = '${m.label} · ${m.detail}';
@@ -443,6 +466,7 @@ class VaniController {
     error.value = null;
     try {
       final loaded = await _vani.speech.loadModel(path);
+      _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
       final engine = _vani.speech.activeEngine;

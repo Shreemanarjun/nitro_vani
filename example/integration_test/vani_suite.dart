@@ -795,11 +795,13 @@ void vaniSuite({
     if (Platform.isWindows) {
       final temp = Directory.systemTemp.path;
       // Direct MSVC (developer prompt / PATH), then a plain MinGW/LLVM toolchain.
-      built = await tryCompile(
-        'cl',
-        ['/nologo', '/LD', '/I$includeDir', '/Fe:$out', src.path],
-        workingDirectory: temp,
-      );
+      built = await tryCompile('cl', [
+        '/nologo',
+        '/LD',
+        '/I$includeDir',
+        '/Fe:$out',
+        src.path,
+      ], workingDirectory: temp);
       if (!built) {
         for (final compiler in ['gcc', 'clang']) {
           built = await tryCompile(compiler, [
@@ -830,19 +832,16 @@ void vaniSuite({
               ? (located.stdout as String).trim()
               : '';
           if (install.isNotEmpty) {
-            final vcvars =
-                '$install\\VC\\Auxiliary\\Build\\vcvars64.bat';
+            final vcvars = '$install\\VC\\Auxiliary\\Build\\vcvars64.bat';
             if (File(vcvars).existsSync()) {
               final command =
                   'call "$vcvars" >nul && '
                   'cl /nologo /LD /I"$includeDir" /Fe:"$out" "${src.path}"';
-              final result = await Process.run(
-                'cmd',
-                ['/c', command],
-                workingDirectory: temp,
-              );
-              built =
-                  result.exitCode == 0 && File(out).existsSync();
+              final result = await Process.run('cmd', [
+                '/c',
+                command,
+              ], workingDirectory: temp);
+              built = result.exitCode == 0 && File(out).existsSync();
             }
           }
         }
@@ -950,10 +949,7 @@ void vaniSuite({
         // style) or cloud URI must reach the engine without a pre-load file
         // existence check rejecting it.
         Directory(modelDir).createSync();
-        expect(
-          await vani.speech.loadModelWithEngine('mock', modelDir),
-          isTrue,
-        );
+        expect(await vani.speech.loadModelWithEngine('mock', modelDir), isTrue);
         expect(vani.speech.activeEngine, 'mock');
         expect(
           await vani.speech.loadModelWithEngine(
@@ -1002,11 +998,18 @@ void vaniSuite({
         if (vani.speech.availableEngines.contains('mock')) {
           vani.speech.unregisterEngine('mock');
         }
+        try {
+          lib.close();
+        } catch (_) {}
         for (final p in [libPath, modelDir]) {
           final f = FileSystemEntity.isDirectorySync(p)
               ? Directory(p)
               : File(p);
-          if (f.existsSync()) f.deleteSync(recursive: true);
+          try {
+            if (f.existsSync()) f.deleteSync(recursive: true);
+          } on FileSystemException {
+            // The OS may keep a mapped shared library locked until exit.
+          }
         }
       }
     },
