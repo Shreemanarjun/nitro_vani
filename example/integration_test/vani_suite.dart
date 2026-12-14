@@ -12,6 +12,7 @@
 // [whisperAssets]) and skip otherwise.
 
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -722,17 +723,185 @@ void vaniSuite({
     return path;
   }
 
-  // Loads the synthetic model, which the reference engine accepts. A
-  // whisper-enabled native build rejects it (not a real GGML model), so these
-  // tests skip on that config — whisper correctness is covered separately.
-  // Returns true when the reference engine is active and assertions can run.
+  // Loads the built-in reference engine explicitly, which works on every
+  // native build (including whisper-enabled ones). Returns true when the
+  // reference engine is active and assertions can run.
   Future<bool> loadReferenceEngine() async {
     try {
-      return await vani.speech.loadModel(await makeModelFile());
+      if (!vani.speech.availableEngines.contains('reference')) return false;
+      return await vani.speech.loadModelWithEngine(
+        'reference',
+        await makeModelFile(),
+      );
     } catch (_) {
-      return false; // whisper build — synthetic model rejected
+      return false;
     }
   }
+
+  // Compiles example/engines/vani_mock_engine.c into a host shared library so
+  // a test can prove the public vani_speech_engine.h plug-in ABI end to end.
+  // Returns null on mobile (no host compiler) or when no C compiler is found.
+  Future<(DynamicLibrary, String)?> buildMockEngine() async {
+    if (!Platform.isMacOS && !Platform.isLinux) return null;
+    Directory? root;
+    var dir = Directory.current;
+    for (var i = 0; i < 5; i++) {
+      final header = File(
+        '${dir.path}${Platform.pathSeparator}src'
+        '${Platform.pathSeparator}vani_speech_engine.h',
+      );
+      if (header.existsSync()) {
+        root = dir;
+        break;
+      }
+      dir = dir.parent;
+    }
+    if (root == null) return null;
+    final src = File(
+      '${root.path}${Platform.pathSeparator}example${Platform.pathSeparator}'
+      'engines${Platform.pathSeparator}vani_mock_engine.c',
+    );
+    if (!src.existsSync()) return null;
+    final ext = Platform.isMacOS ? 'dylib' : 'so';
+    final out = tmpPath('libvani_mock_engine.$ext');
+    final result = await Process.run('cc', [
+      if (Platform.isMacOS) '-dynamiclib' else '-shared',
+      '-fPIC',
+      '-I',
+      '${root.path}${Platform.pathSeparator}src',
+      '-o',
+      out,
+      src.path,
+    ]);
+    if (result.exitCode != 0) return null;
+    return (DynamicLibrary.open(out), out);
+  }
+
+  vaniTest(
+    'built-in engines list, select explicitly, and cannot unregister',
+    () async {
+      if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+      final engines = vani.speech.availableEngines;
+      expect(engines, contains('reference'));
+      expect(engines.toSet().length, engines.length, reason: 'unique names');
+      expect(vani.speech.activeEngine, '');
+      expect(vani.speech.unregisterEngine('reference'), isFalse);
+
+      expect(
+        await vani.speech.loadModelWithEngine(
+          'reference',
+          await makeModelFile(),
+        ),
+        isTrue,
+      );
+      expect(vani.speech.activeEngine, 'reference');
+      expect(vani.speech.isModelLoaded, isTrue);
+
+      // Explicit selection rejects unknown engines without disturbing state.
+      await expectLater(
+        vani.speech.loadModelWithEngine(
+          'no-such-engine',
+          await makeModelFile(),
+        ),
+        throwsA(anything),
+      );
+      expect(vani.speech.activeEngine, 'reference');
+
+      vani.speech.unloadModel();
+      expect(vani.speech.activeEngine, '');
+      expect(vani.speech.isModelLoaded, isFalse);
+    },
+  );
+
+  vaniTest(
+    'external engine plug-in loads, transcribes and live-streams',
+    () async {
+      if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+      final built = await buildMockEngine();
+      if (built == null) {
+        return; // mobile / no host compiler: covered on desktop
+      }
+      final (lib, libPath) = built;
+      final lookup = lib
+          .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
+            'vani_mock_engine',
+          );
+      final address = lookup().address;
+      expect(vani.speech.registerEngine(0), isFalse);
+      expect(vani.speech.registerEngine(address), isTrue);
+      expect(vani.speech.registerEngine(address), isTrue, reason: 'replace');
+      expect(
+        vani.speech.availableEngines.where((e) => e == 'mock').length,
+        1,
+        reason: 're-registering replaces instead of duplicating',
+      );
+      try {
+        final modelPath = tmpPath('engine_model.mock');
+        File(modelPath).writeAsBytesSync([1, 2, 3, 4]);
+
+        // loadModel() picks the mock engine from the registered extension.
+        expect(await vani.speech.loadModel(modelPath), isTrue);
+        expect(vani.speech.activeEngine, 'mock');
+        expect(vani.speech.isModelLoaded, isTrue);
+
+        final transcript = await vani.speech.transcribePcm(
+          sinePcm(ms: 300, amplitude: 0.5),
+          16000,
+          'en',
+        );
+        expectCleanTranscript(transcript);
+        expect(transcript.fullText, 'plugin says hi');
+        expect(transcript.segments, isNotEmpty);
+        expect(transcript.segments.every((s) => s.inferenceMs >= 0), isTrue);
+
+        // loadModelWithEngine() forces the engine even for another extension.
+        final plain = tmpPath('engine_plain.bin');
+        File(plain).writeAsBytesSync([5, 6, 7, 8]);
+        expect(await vani.speech.loadModelWithEngine('mock', plain), isTrue);
+        expect(vani.speech.activeEngine, 'mock');
+
+        // Live path calls the same external engine from the worker thread.
+        vani.speech.startLiveTranscription(16000, 'en');
+        vani.speech.feedAudio(sinePcm(ms: 300, amplitude: 0.5));
+        vani.speech.feedAudio(Uint8List(16000));
+        final live = await vani.speech.stopLiveTranscription();
+        expectCleanTranscript(live);
+        expect(live.segments, isNotEmpty);
+        expect(live.fullText, contains('plugin says hi'));
+
+        // Unregistering the active engine's model is refused until unloaded.
+        expect(vani.speech.unregisterEngine('mock'), isFalse);
+        vani.speech.unloadModel();
+        expect(vani.speech.activeEngine, '');
+
+        // A plugin load failure surfaces the engine's error and loads nothing.
+        final failPath = tmpPath('engine_fail.mock');
+        File(failPath).writeAsBytesSync([1]);
+        await expectLater(
+          vani.speech.loadModelWithEngine('mock', failPath),
+          throwsA(anything),
+        );
+        expect(vani.speech.isModelLoaded, isFalse);
+        expect(vani.speech.activeEngine, '');
+
+        expect(vani.speech.unregisterEngine('mock'), isTrue);
+        expect(vani.speech.availableEngines, isNot(contains('mock')));
+        await expectLater(
+          vani.speech.loadModelWithEngine('mock', modelPath),
+          throwsA(anything),
+        );
+        File(modelPath).deleteSync();
+        File(plain).deleteSync();
+        File(failPath).deleteSync();
+      } finally {
+        if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+        if (vani.speech.availableEngines.contains('mock')) {
+          vani.speech.unregisterEngine('mock');
+        }
+        File(libPath).deleteSync();
+      }
+    },
+  );
 
   // Real end-to-end whisper transcription (provisioned via [whisperAssets]).
   // Skips otherwise, and skips cleanly on a non-whisper build (which rejects a

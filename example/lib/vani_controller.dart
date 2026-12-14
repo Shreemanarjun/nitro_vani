@@ -79,6 +79,13 @@ class VaniController {
   /// Human label of the active model (for the header/status text).
   final modelKind = signal('Reference (bundled)');
 
+  /// Recognition engines registered in the native plugin (built-ins + any
+  /// plug-ins, e.g. whisper, reference, litert).
+  final availableEngines = signal<List<String>>(const []);
+
+  /// Engine backing the active model, or '' when none is loaded.
+  final activeEngine = signal('');
+
   /// Id of the active model: a [kWhisperModels] id, 'custom', 'reference',
   /// or null when none is loaded.
   final activeModelId = signal<String?>(null);
@@ -225,6 +232,9 @@ class VaniController {
         pauseReplay();
       }
     });
+    try {
+      availableEngines.value = _vani.speech.availableEngines;
+    } catch (_) {}
     await loadInputDevices();
     await _loadInitialModel();
     _recordingsDir = await _getRecordingsDir();
@@ -317,6 +327,7 @@ class VaniController {
       modelLoaded.value = await _vani.speech.loadModel(file.path);
       modelKind.value = 'Reference (bundled)';
       activeModelId.value = 'reference';
+      activeEngine.value = _vani.speech.activeEngine;
     } catch (_) {
       // Whisper build: the placeholder is rejected — fetch the default model.
       modelLoaded.value = false;
@@ -373,6 +384,7 @@ class VaniController {
       modelLoaded.value = await _vani.speech.loadModel(file.path);
       modelKind.value = '${m.label} · ${m.detail}';
       activeModelId.value = m.id;
+      activeEngine.value = _vani.speech.activeEngine;
       customModelPath.value = null;
       await _saveModelPref();
     } catch (e) {
@@ -382,13 +394,18 @@ class VaniController {
     }
   }
 
-  /// Loads a user-provided whisper model file (GGML/GGUF) from any path.
+  /// Loads a user-provided model from any path. The native plugin picks a
+  /// registered engine by file extension (e.g. whisper for `.bin`/`.gguf`, a
+  /// registered LiteRT engine for `.tflite`), else the default engine.
   Future<void> loadCustomModel(String path) async {
     error.value = null;
     try {
       modelLoaded.value = await _vani.speech.loadModel(path);
-      modelKind.value = 'Custom · ${fileName(path)}';
+      final engine = _vani.speech.activeEngine;
+      modelKind.value =
+          'Custom · ${fileName(path)}${engine.isEmpty ? '' : ' · $engine'}';
       activeModelId.value = 'custom';
+      activeEngine.value = engine;
       customModelPath.value = path;
       await _saveModelPref();
     } catch (e) {
@@ -408,6 +425,7 @@ class VaniController {
       modelLoaded.value = false;
       modelKind.value = 'None';
       activeModelId.value = null;
+      activeEngine.value = '';
       await _saveModelPref();
     }
   }
@@ -1061,6 +1079,8 @@ class VaniController {
     recordings.dispose();
     modelLoaded.dispose();
     modelKind.dispose();
+    availableEngines.dispose();
+    activeEngine.dispose();
     activeModelId.dispose();
     customModelPath.dispose();
     installedModelIds.dispose();

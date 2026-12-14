@@ -127,6 +127,7 @@ class RecorderCard extends StatelessWidget {
                       padding: const EdgeInsets.only(bottom: 12),
                       child: DropdownButtonFormField<String>(
                         initialValue: selected,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Microphone',
                           border: OutlineInputBorder(),
@@ -158,6 +159,7 @@ class RecorderCard extends StatelessWidget {
                       Expanded(
                         child: DropdownButtonFormField<int>(
                           initialValue: ctrl.selectedSampleRate.value,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Sample Rate',
                             border: OutlineInputBorder(),

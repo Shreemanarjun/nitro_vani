@@ -6,12 +6,15 @@ part 'vani_speech.g.dart';
 /// (load → transcribe / live → dispose), implemented in shared C++ on every
 /// platform.
 ///
-/// The recognition **engine** is swappable. The shipped reference engine does
-/// real VAD-based utterance segmentation with accurate word/segment timing;
-/// its [TranscriptSegment.text] is a placeholder pending a real acoustic
-/// model. A whisper.cpp (GGML) backend plugs in at the documented seam in
-/// `src/HybridVaniSpeech.cpp` (`transcribeSamples`) — [loadModel] would load
-/// the `.gguf` weights there.
+/// The recognition **engine** is pluggable. Built-in engines are `reference`
+/// (real VAD-based utterance segmentation and timing; placeholder text) and
+/// `whisper` (whisper.cpp GGML/GGUF, when the native build compiles it in).
+/// Any other runtime — LiteRT/TFLite, ONNX Runtime, sherpa, Vosk, a cloud
+/// client — plugs in through the stable C ABI in `src/vani_speech_engine.h`
+/// and [registerEngine]. [availableEngines] lists registered names;
+/// [loadModel] picks an engine by registered file extension (e.g. `.bin` →
+/// whisper, `.tflite` → a registered LiteRT engine) and falls back to the
+/// default engine; [loadModelWithEngine] selects one explicitly.
 @NitroModule(
   ios: NativeImpl.cpp,
   android: NativeImpl.cpp,
@@ -22,13 +25,39 @@ part 'vani_speech.g.dart';
 abstract class VaniSpeech extends HybridObject {
   static final VaniSpeech instance = _VaniSpeechImpl();
 
+  // ── Engines ──
+
+  /// Names of all registered recognition engines (built-ins + plug-ins), in
+  /// registration order. See the `availableEngines` extension getter on
+  /// [VaniSpeech] in the facade for the idiomatic accessor.
+  List<String> listEngines();
+
+  /// Name of the engine backing the loaded model, or `''` when no model is
+  /// loaded.
+  String get activeEngine;
+
+  /// Registers (or replaces) an external engine from a pointer to a native
+  /// `VaniSpeechEngine` struct (see `src/vani_speech_engine.h`). Returns false
+  /// for a null/invalid struct or an attempt to replace a built-in engine.
+  bool registerEngine(int engineAddress);
+
+  /// Removes a previously registered external engine. Returns false when the
+  /// engine is unknown, built-in, or currently has a model loaded.
+  bool unregisterEngine(String engineName);
+
   // ── Model lifecycle ──
 
-  /// Loads the transcription model from [modelPath] (the reference engine
-  /// validates the file; a whisper backend loads GGML weights here).
-  /// Resolves true on success. Idempotent — reloading swaps the model.
+  /// Loads the transcription model from [modelPath] using the engine that
+  /// claims its file extension, falling back to the default engine (whisper
+  /// when compiled in, else reference). Resolves true on success. Idempotent —
+  /// reloading swaps the model.
   @nitroNativeAsync
   Future<bool> loadModel(String modelPath);
+
+  /// Loads [modelPath] with the named engine from [availableEngines].
+  /// Throws when the engine is not registered or fails to load the model.
+  @nitroNativeAsync
+  Future<bool> loadModelWithEngine(String engineName, String modelPath);
 
   /// Whether a model is currently loaded and ready.
   bool get isModelLoaded;

@@ -2,36 +2,35 @@
 // shared C++ on every platform.
 //
 // ── Engine architecture ──────────────────────────────────────────────────────
-// The recognition engine is SWAPPABLE. This reference build ships real
-// VAD-based utterance segmentation: it locates speech regions and assigns each
-// accurate start/end timing and a confidence from its energy. The recognized
-// TEXT is a documented placeholder ("[speech]") — a real acoustic model plugs
-// in at `transcribeSamples()`:
+// The recognition engine is SWAPPABLE. VaniSpeech owns the model lifecycle,
+// VAD-based utterance segmentation and timing, live streaming, threading, and
+// Dart marshaling; an ENGINE only loads a model and transcribes one utterance
+// of 16 kHz mono float32 audio to text.
 //
-//   To integrate whisper.cpp (GGML):
-//     • loadModel(): whisper_init_from_file_with_params(modelPath) → store ctx.
-//     • unloadModel(): whisper_free(ctx).
-//     • transcribeSamples(): convert the segment's Int16 PCM to float32,
-//       resample to 16 kHz, whisper_full(...), then read whisper_full_n_segments
-//       / whisper_full_get_segment_text / _t0 / _t1 for word-level timing.
-//   The lifecycle, threading, streaming, and record marshaling below are
-//   production-shaped and stay unchanged.
+// Built-in engines:
+//   • "reference" — VAD timing with placeholder text ("[speech]"), available
+//     in every build.
+//   • "whisper"   — whisper.cpp (GGML/GGUF), compiled in with VANI_WHISPER.
+//
+// Any other runtime (LiteRT/TFLite, ONNX Runtime, sherpa, Vosk, …) plugs in
+// through the stable C ABI in vani_speech_engine.h (registerEngine from Dart,
+// or vani_speech_engine_register() from native code). loadModel() picks an
+// engine by registered file extension, falling back to the default engine
+// (whisper when compiled in, else reference); loadModelWithEngine() selects
+// one explicitly.
 
 #include "vani_speech.native.g.h"
 
 #include "dart_api_dl.h"
+#include "vani_speech_engine.h"
 
-// Real speech-to-text backend (opt-in). Build the vani_speech target with
-// -DVANI_WITH_WHISPER=ON (see src/CMakeLists.txt) to link whisper.cpp and
-// define VANI_WHISPER — then loadModel() loads a GGML/GGUF whisper model and
-// transcribeSamples() returns real recognized text. Without it, the reference
-// VAD segmenter runs (placeholder text).
 #ifdef VANI_WHISPER
 #include "whisper.h"
 #endif
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -157,7 +156,7 @@ DecodedWav decodeWav(const std::string& path) {
     throw std::runtime_error("Missing data chunk in WAV: " + path);
 }
 
-// ── VAD utterance segmentation (the reference engine core) ────────────────────
+// ── VAD utterance segmentation ───────────────────────────────────────────────
 
 struct Utterance {
     int64_t startMs;
@@ -222,44 +221,112 @@ std::vector<Utterance> segment(const int16_t* samples, size_t count,
     return result;
 }
 
-// ── The swappable recognition seam ───────────────────────────────────────────
+// ── Engine registry & built-in engines ───────────────────────────────────────
 
-#ifdef VANI_WHISPER
-// Whisper context, owned by loadModel/unloadModel; guarded by g_whisperMutex.
-static std::mutex g_whisperMutex;
-static whisper_context* g_whisperCtx = nullptr;
+char* dupString(const std::string& s) {
+    char* out = (char*)std::malloc(s.size() + 1);
+    if (!out) return nullptr;
+    std::memcpy(out, s.c_str(), s.size() + 1);
+    return out;
+}
 
-// Runs whisper on one utterance's PCM (int16 mono @ sampleRate). Whisper needs
-// 16 kHz float32, so we resample + convert, then join its output segments.
-std::string transcribeSamples(const int16_t* samples, size_t count,
-                              int sampleRate, const std::string& language) {
-    std::lock_guard<std::mutex> lock(g_whisperMutex);
-    if (!g_whisperCtx || count == 0 || sampleRate <= 0) return "";
+std::string trimWhitespace(const std::string& s) {
+    const size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    const size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
 
+std::string lowerAscii(std::string s) {
+    for (char& c : s) {
+        c = (char)std::tolower((unsigned char)c);
+    }
+    return s;
+}
+
+std::string extensionOf(const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    const size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos ||
+        (slash != std::string::npos && dot < slash)) {
+        return "";
+    }
+    return lowerAscii(path.substr(dot));
+}
+
+std::vector<float> resampleTo16k(const int16_t* samples, size_t count,
+                                 int sampleRate) {
     std::vector<float> pcm;
+    if (!samples || count == 0 || sampleRate <= 0) return pcm;
     if (sampleRate == 16000) {
         pcm.resize(count);
         for (size_t i = 0; i < count; i++) pcm[i] = samples[i] / 32768.0f;
-    } else {
-        const size_t out = (size_t)((uint64_t)count * 16000 / sampleRate);
-        pcm.resize(out);
-        const double step = (double)sampleRate / 16000.0;
-        for (size_t i = 0; i < out; i++) {
-            const double pos = i * step;
-            const size_t i0 = (size_t)pos;
-            const size_t i1 = i0 + 1 < count ? i0 + 1 : count - 1;
-            const double f = pos - i0;
-            pcm[i] = (float)(((double)samples[i0] +
-                              ((double)samples[i1] - samples[i0]) * f) / 32768.0);
-        }
+        return pcm;
     }
+    const size_t out = (size_t)((uint64_t)count * 16000 / sampleRate);
+    pcm.resize(out);
+    const double step = (double)sampleRate / 16000.0;
+    for (size_t i = 0; i < out; i++) {
+        const double pos = i * step;
+        const size_t i0 = (size_t)pos;
+        const size_t i1 = i0 + 1 < count ? i0 + 1 : count - 1;
+        const double f = pos - i0;
+        pcm[i] = (float)(((double)samples[i0] +
+                          ((double)samples[i1] - samples[i0]) * f) / 32768.0);
+    }
+    return pcm;
+}
 
-    // whisper_full BAILS on audio shorter than 1 s ("input is too short … <
+// Reference engine: VAD supplies real timing; text is a placeholder.
+void* referenceLoad(const char* /*modelPath*/, char** /*error*/) {
+    static int dummy = 1;
+    return &dummy;
+}
+void referenceUnload(void* /*model*/) {}
+char* referenceTranscribe(void* /*model*/, const float* /*pcm16k*/,
+                          size_t /*count*/, const char* /*language*/) {
+    return dupString("[speech]");
+}
+void referenceFreeText(char* text) { std::free(text); }
+
+#ifdef VANI_WHISPER
+void* whisperLoad(const char* modelPath, char** error) {
+    whisper_context_params cparams = whisper_context_default_params();
+    whisper_context* ctx =
+        whisper_init_from_file_with_params(modelPath, cparams);
+    if (!ctx) {
+        if (error) {
+            *error = dupString("whisper failed to load model: " +
+                               std::string(modelPath));
+        }
+        return nullptr;
+    }
+    return ctx;
+}
+
+void whisperUnload(void* model) {
+    if (model) whisper_free((whisper_context*)model);
+}
+
+char* whisperTranscribe(void* model, const float* pcm16k, size_t count,
+                        const char* language) {
+    if (!model) return nullptr;
+    std::vector<float> padded;
+    const float* samples = pcm16k;
+    size_t sampleCount = count;
+    // whisper_full bails on audio shorter than 1 s ("input is too short … <
     // 1000 ms. consider padding the input audio with silence") and returns no
     // segments — which is why short live-VAD utterances came back empty. Pad
     // with trailing silence so every utterance clears whisper's 1 s floor.
     const size_t kMinSamples = 16000 + 1600; // ~1.1 s @ 16 kHz, safely over 1 s
-    if (pcm.size() < kMinSamples) pcm.resize(kMinSamples, 0.0f);
+    if (sampleCount < kMinSamples) {
+        if (pcm16k && sampleCount > 0) {
+            padded.assign(pcm16k, pcm16k + sampleCount);
+        }
+        padded.resize(kMinSamples, 0.0f);
+        samples = padded.data();
+        sampleCount = padded.size();
+    }
 
     whisper_full_params p =
         whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -269,90 +336,266 @@ std::string transcribeSamples(const int16_t* samples, size_t count,
     p.no_timestamps = true; // per-utterance text; VAD supplies the timing
     p.single_segment = true;
     p.translate = false;
-    if (!language.empty() && language != "auto") {
-        p.language = language.c_str();
+    if (language && language[0] && std::strcmp(language, "auto") != 0) {
+        p.language = language;
     }
-    if (whisper_full(g_whisperCtx, p, pcm.data(), (int)pcm.size()) != 0) {
-        return "";
+    if (whisper_full((whisper_context*)model, p, samples,
+                     (int)sampleCount) != 0) {
+        return nullptr;
     }
     std::string text;
-    const int n = whisper_full_n_segments(g_whisperCtx);
+    const int n = whisper_full_n_segments((whisper_context*)model);
     for (int i = 0; i < n; i++) {
-        const char* seg = whisper_full_get_segment_text(g_whisperCtx, i);
+        const char* seg =
+            whisper_full_get_segment_text((whisper_context*)model, i);
         if (seg) text += seg;
     }
-    // Trim surrounding whitespace whisper prepends.
-    const size_t b = text.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    const size_t e = text.find_last_not_of(" \t\r\n");
-    text = text.substr(b, e - b + 1);
+    text = trimWhitespace(text);
+    if (text.empty()) return nullptr;
     // Silence-padded non-speech makes whisper emit bracketed annotations like
     // "[BLANK_AUDIO]", "(silence)", "[ Silence ]" — drop those so noise/short
     // blips render as empty rather than junk tokens.
-    if (!text.empty() && (text.front() == '[' || text.front() == '(') &&
+    if ((text.front() == '[' || text.front() == '(') &&
         (text.back() == ']' || text.back() == ')')) {
-        return "";
+        return nullptr;
     }
-    return text;
+    return dupString(text);
 }
-#else
-// Reference build: real VAD timing, placeholder text. Replace by building with
-// VANI_WITH_WHISPER (see this file's header).
-std::string transcribeSamples(const int16_t* /*samples*/, size_t /*count*/,
-                              int /*sampleRate*/, const std::string& /*language*/) {
-    return "[speech]";
-}
+
+void whisperFreeText(char* text) { std::free(text); }
 #endif
 
-TranscriptSegment toSegment(const Utterance& u, const int16_t* samples,
-                            size_t count, int sampleRate,
-                            const std::string& language, bool isFinal) {
-    const size_t begin =
-        (size_t)std::min((int64_t)count, u.startMs * sampleRate / 1000);
-    const size_t end =
-        (size_t)std::min((int64_t)count, u.endMs * sampleRate / 1000);
-    TranscriptSegment seg;
-    const auto t0 = std::chrono::steady_clock::now();
-    seg.text = transcribeSamples(samples + begin,
-                                 end > begin ? end - begin : 0, sampleRate,
-                                 language);
-    const auto t1 = std::chrono::steady_clock::now();
-    seg.inferenceMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-    seg.startMs = u.startMs;
-    seg.endMs = u.endMs;
-    seg.confidence = u.confidence;
-    seg.isFinal = isFinal;
-    return seg;
+const VaniSpeechEngine kReferenceEngineDef = {
+    VANI_SPEECH_ENGINE_ABI,
+    "reference",
+    "",
+    referenceLoad,
+    referenceUnload,
+    referenceTranscribe,
+    referenceFreeText,
+};
+
+#ifdef VANI_WHISPER
+const VaniSpeechEngine kWhisperEngineDef = {
+    VANI_SPEECH_ENGINE_ABI,
+    "whisper",
+    ".bin,.gguf",
+    whisperLoad,
+    whisperUnload,
+    whisperTranscribe,
+    whisperFreeText,
+};
+#endif
+
+struct RegisteredEngine {
+    std::string name;
+    std::vector<std::string> extensions;
+    void* (*load)(const char*, char**) = nullptr;
+    void (*unload)(void*) = nullptr;
+    char* (*transcribe)(void*, const float*, size_t, const char*) = nullptr;
+    void (*free_text)(char*) = nullptr;
+    bool builtIn = false;
+};
+
+std::vector<std::string> parseExtensions(const char* csv) {
+    std::vector<std::string> out;
+    if (!csv) return out;
+    std::string cur;
+    for (const char* p = csv;; ++p) {
+        if (*p == ',' || *p == '\0') {
+            std::string ext = lowerAscii(trimWhitespace(cur));
+            if (!ext.empty()) {
+                if (ext[0] != '.') ext.insert(ext.begin(), '.');
+                if (std::find(out.begin(), out.end(), ext) == out.end()) {
+                    out.push_back(ext);
+                }
+            }
+            cur.clear();
+            if (*p == '\0') break;
+        } else {
+            cur.push_back(*p);
+        }
+    }
+    return out;
 }
 
-Transcript buildTranscript(const int16_t* samples, size_t count, int sampleRate,
-                           const std::string& language) {
-    const auto utterances = segment(samples, count, sampleRate);
-    Transcript t;
-    std::string full;
-    for (const auto& u : utterances) {
-        auto seg = toSegment(u, samples, count, sampleRate, language, true);
-        if (seg.text.empty()) continue; // whisper dropped non-speech
-        if (!full.empty()) full += " ";
-        full += seg.text;
-        t.segments.push_back(std::move(seg));
+class EngineRegistry {
+public:
+    bool add(const VaniSpeechEngine* e, bool builtIn) {
+        if (!e || e->abi_version != VANI_SPEECH_ENGINE_ABI) return false;
+        if (!e->name || !e->name[0]) return false;
+        if (!e->load || !e->unload || !e->transcribe || !e->free_text) {
+            return false;
+        }
+        RegisteredEngine eng;
+        eng.name = e->name;
+        eng.extensions = parseExtensions(e->extensions);
+        eng.load = e->load;
+        eng.unload = e->unload;
+        eng.transcribe = e->transcribe;
+        eng.free_text = e->free_text;
+        eng.builtIn = builtIn;
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (auto& existing : _engines) {
+            if (existing.name != eng.name) continue;
+            if (existing.builtIn) return builtIn; // built-ins are not replaced
+            existing = std::move(eng);
+            return true;
+        }
+        _engines.push_back(std::move(eng));
+        return true;
     }
-    t.fullText = full;
-    t.durationMs =
-        sampleRate ? (int64_t)count * 1000 / sampleRate : 0;
-    return t;
+
+    bool remove(const std::string& name) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (auto it = _engines.begin(); it != _engines.end(); ++it) {
+            if (it->name != name) continue;
+            if (it->builtIn) return false;
+            _engines.erase(it);
+            return true;
+        }
+        return false;
+    }
+
+    bool find(const std::string& name, RegisteredEngine& out) const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const auto& e : _engines) {
+            if (e.name == name) {
+                out = e;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool findByExtension(const std::string& ext,
+                         RegisteredEngine& out) const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        // Later registrations win, so an external engine can claim an
+        // extension a built-in also lists.
+        for (auto it = _engines.rbegin(); it != _engines.rend(); ++it) {
+            for (const auto& e : it->extensions) {
+                if (e == ext) {
+                    out = *it;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    std::string defaultName() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto has = [this](const char* name) {
+            for (const auto& e : _engines) {
+                if (e.name == name) return true;
+            }
+            return false;
+        };
+#ifdef VANI_WHISPER
+        if (has("whisper")) return "whisper";
+#endif
+        if (has("reference")) return "reference";
+        return _engines.empty() ? std::string() : _engines.front().name;
+    }
+
+    std::vector<std::string> names() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<std::string> out;
+        out.reserve(_engines.size());
+        for (const auto& e : _engines) out.push_back(e.name);
+        return out;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::vector<RegisteredEngine> _engines;
+};
+
+EngineRegistry& registry() {
+    static EngineRegistry* r = [] {
+        auto* reg = new EngineRegistry();
+        reg->add(&kReferenceEngineDef, true);
+#ifdef VANI_WHISPER
+        reg->add(&kWhisperEngineDef, true);
+#endif
+        return reg;
+    }();
+    return *r;
 }
 
 // ── Implementation ───────────────────────────────────────────────────────────
 
 class VaniSpeechImpl final : public HybridVaniSpeech {
 public:
+    // ── Engine discovery / registration ──
+
+    NitroCppBuffer listEngines() override {
+        const std::vector<std::string> names = registry().names();
+        nitro_writer_v2::NitroRecordWriter w;
+        w.writeInt32((int32_t)names.size());
+        for (const auto& name : names) w.writeString(name);
+        return w.takeNativeBuffer();
+    }
+
+    std::string get_activeEngine() const override {
+        std::lock_guard<std::mutex> lock(_engineMutex);
+        return _modelLoaded.load() ? _activeEngineName : std::string();
+    }
+
+    bool registerEngine(int64_t engineAddress) override {
+        if (engineAddress == 0) return false;
+        const auto* engine = reinterpret_cast<const VaniSpeechEngine*>(
+            static_cast<intptr_t>(engineAddress));
+        return registry().add(engine, false);
+    }
+
+    bool unregisterEngine(const std::string& engineName) override {
+        if (engineName.empty()) return false;
+        {
+            std::lock_guard<std::mutex> lock(_engineMutex);
+            if (_modelLoaded.load() && _activeEngineName == engineName) {
+                return false; // active engine's model must be unloaded first
+            }
+        }
+        return registry().remove(engineName);
+    }
+
     // ── Model lifecycle ──
 
     void loadModel(const std::string& modelPath, NitroError* _nitro_err,
                    int64_t dartPort) override {
-        std::thread([this, modelPath, _nitro_err, dartPort] {
+        const std::string ext = extensionOf(modelPath);
+        RegisteredEngine engine;
+        if (!ext.empty() && registry().findByExtension(ext, engine)) {
+            loadModelWithEngine(engine.name, modelPath, _nitro_err, dartPort);
+            return;
+        }
+        loadModelWithEngine(registry().defaultName(), modelPath, _nitro_err,
+                            dartPort);
+    }
+
+    void loadModelWithEngine(const std::string& engineName,
+                             const std::string& modelPath,
+                             NitroError* _nitro_err,
+                             int64_t dartPort) override {
+        RegisteredEngine engine;
+        if (!registry().find(engineName, engine)) {
+            fillError(_nitro_err, "StateError",
+                      engineName.empty()
+                          ? "No recognition engine available"
+                          : "Recognition engine not registered: " + engineName);
+            postNull(dartPort);
+            return;
+        }
+        std::thread([this, engine, modelPath, _nitro_err, dartPort] {
+            if (_transcribing.load()) {
+                fillError(_nitro_err, "StateError",
+                          "Stop the live session before loading a model");
+                postNull(dartPort);
+                return;
+            }
             FILE* fp = std::fopen(modelPath.c_str(), "rb");
             if (!fp) {
                 fillError(_nitro_err, "IOError",
@@ -369,28 +612,54 @@ public:
                 postNull(dartPort);
                 return;
             }
-#ifdef VANI_WHISPER
-            // Real backend: load the whisper GGML/GGUF weights.
-            whisper_context_params cparams = whisper_context_default_params();
-            whisper_context* ctx =
-                whisper_init_from_file_with_params(modelPath.c_str(), cparams);
-            if (!ctx) {
-                fillError(_nitro_err, "ModelError",
-                          "whisper failed to load model: " + modelPath);
+
+            char* engineError = nullptr;
+            void* handle = engine.load(modelPath.c_str(), &engineError);
+            if (!handle) {
+                std::string message =
+                    engineError ? std::string(engineError)
+                                : ("engine '" + engine.name +
+                                   "' failed to load model: " + modelPath);
+                std::free(engineError);
+                fillError(_nitro_err, "ModelError", message);
                 postNull(dartPort);
                 return;
             }
+
+            RegisteredEngine oldEngine;
+            void* oldHandle = nullptr;
             {
-                std::lock_guard<std::mutex> lock(g_whisperMutex);
-                if (g_whisperCtx) whisper_free(g_whisperCtx);
-                g_whisperCtx = ctx;
-            }
-#endif
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
+                std::lock_guard<std::mutex> sessionLock(_mutex);
+                if (_transcribing.load()) {
+                    engine.unload(handle);
+                    fillError(_nitro_err, "StateError",
+                              "Stop the live session before loading a model");
+                    postNull(dartPort);
+                    return;
+                }
+                RegisteredEngine still;
+                if (!registry().find(engine.name, still) ||
+                    still.transcribe != engine.transcribe) {
+                    engine.unload(handle);
+                    fillError(_nitro_err, "StateError",
+                              "Recognition engine was unregistered while "
+                              "loading: " +
+                                  engine.name);
+                    postNull(dartPort);
+                    return;
+                }
+                std::lock_guard<std::mutex> engineLock(_engineMutex);
+                if (_activeHandle) {
+                    oldEngine = _activeEngine;
+                    oldHandle = _activeHandle;
+                }
+                _activeEngine = engine;
+                _activeHandle = handle;
+                _activeEngineName = engine.name;
                 _modelPath = modelPath;
                 _modelLoaded.store(true);
             }
+            if (oldHandle && oldEngine.unload) oldEngine.unload(oldHandle);
             postBool(dartPort, true);
         }).detach();
     }
@@ -403,15 +672,19 @@ public:
             throw std::runtime_error(
                 "Stop the live session before unloading the model");
         }
-        _modelLoaded.store(false);
-        _modelPath.clear();
-#ifdef VANI_WHISPER
-        std::lock_guard<std::mutex> wlock(g_whisperMutex);
-        if (g_whisperCtx) {
-            whisper_free(g_whisperCtx);
-            g_whisperCtx = nullptr;
+        RegisteredEngine oldEngine;
+        void* oldHandle = nullptr;
+        {
+            std::lock_guard<std::mutex> engineLock(_engineMutex);
+            _modelLoaded.store(false);
+            _activeEngineName.clear();
+            _modelPath.clear();
+            oldEngine = _activeEngine;
+            oldHandle = _activeHandle;
+            _activeEngine = RegisteredEngine{};
+            _activeHandle = nullptr;
         }
-#endif
+        if (oldHandle && oldEngine.unload) oldEngine.unload(oldHandle);
     }
 
     // ── One-shot transcription ──
@@ -467,7 +740,7 @@ public:
     //
     // Threading model: feedAudio() runs on the Dart isolate that pumps the mic
     // stream, so it MUST NOT block — it only copies the borrowed PCM into the
-    // shared buffer and wakes the worker. All VAD segmentation and whisper
+    // shared buffer and wakes the worker. All VAD segmentation and engine
     // inference happen on a single dedicated worker thread, so the calling
     // isolate never stalls (no main-thread jank) and segments surface as soon
     // as inference finishes rather than on the next feed.
@@ -584,6 +857,67 @@ public:
     bool get_isTranscribing() const override { return _transcribing.load(); }
 
 private:
+    // ── Engine invocation ──
+
+    // Converts one utterance to 16 kHz mono float32 and asks the active engine
+    // for its text. Serialized by _engineMutex: the ABI promises an engine's
+    // transcribe() is never called concurrently for the same model.
+    std::string transcribeSamples(const int16_t* samples, size_t count,
+                                  int sampleRate,
+                                  const std::string& language) {
+        const std::vector<float> pcm =
+            resampleTo16k(samples, count, sampleRate);
+        std::lock_guard<std::mutex> lock(_engineMutex);
+        if (!_activeHandle || !_activeEngine.transcribe) return "";
+        char* out = _activeEngine.transcribe(
+            _activeHandle, pcm.data(), pcm.size(), language.c_str());
+        if (!out) return "";
+        std::string text(out);
+        _activeEngine.free_text(out);
+        return trimWhitespace(text);
+    }
+
+    TranscriptSegment toSegment(const Utterance& u, const int16_t* samples,
+                                size_t count, int sampleRate,
+                                const std::string& language, bool isFinal) {
+        const size_t begin =
+            (size_t)std::min((int64_t)count, u.startMs * sampleRate / 1000);
+        const size_t end =
+            (size_t)std::min((int64_t)count, u.endMs * sampleRate / 1000);
+        TranscriptSegment seg;
+        const auto t0 = std::chrono::steady_clock::now();
+        seg.text = transcribeSamples(samples + begin,
+                                     end > begin ? end - begin : 0, sampleRate,
+                                     language);
+        const auto t1 = std::chrono::steady_clock::now();
+        seg.inferenceMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0)
+                .count();
+        seg.startMs = u.startMs;
+        seg.endMs = u.endMs;
+        seg.confidence = u.confidence;
+        seg.isFinal = isFinal;
+        return seg;
+    }
+
+    Transcript buildTranscript(const int16_t* samples, size_t count,
+                               int sampleRate, const std::string& language) {
+        const auto utterances = segment(samples, count, sampleRate);
+        Transcript t;
+        std::string full;
+        for (const auto& u : utterances) {
+            auto seg = toSegment(u, samples, count, sampleRate, language, true);
+            if (seg.text.empty()) continue; // engine dropped non-speech
+            if (!full.empty()) full += " ";
+            full += seg.text;
+            t.segments.push_back(std::move(seg));
+        }
+        t.fullText = full;
+        t.durationMs =
+            sampleRate ? (int64_t)count * 1000 / sampleRate : 0;
+        return t;
+    }
+
     // Joins the worker at most once even if the stop-flush thread and the
     // destructor race — a second std::thread::join() would std::terminate().
     void joinWorkerOnce() {
@@ -592,10 +926,10 @@ private:
     }
 
     // Dedicated inference thread: waits for fed audio, segments the accumulated
-    // buffer, runs whisper on completed utterances (emitting them final) and on
-    // the trailing utterance (emitting throttled partials). Finalized audio is
-    // dropped from the front so the buffer and the per-iteration segmentation
-    // stay bounded during long sessions.
+    // buffer, runs the active engine on completed utterances (emitting them
+    // final) and on the trailing utterance (emitting throttled partials).
+    // Finalized audio is dropped from the front so the buffer and the
+    // per-iteration segmentation stay bounded during long sessions.
     void liveWorkerLoop() {
         using clock = std::chrono::steady_clock;
         clock::time_point lastPartial{}; // epoch → first partial emits promptly
@@ -687,9 +1021,13 @@ private:
         }
     }
 
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
+    mutable std::mutex _engineMutex; // guards active engine handle + calls
     std::atomic<bool> _modelLoaded{false};
     std::atomic<bool> _transcribing{false};
+    RegisteredEngine _activeEngine;
+    void* _activeHandle = nullptr;
+    std::string _activeEngineName;
     std::string _modelPath;
 
     // Live session state (guarded by _mutex unless noted).
@@ -706,14 +1044,30 @@ private:
     std::atomic<bool> _liveStop{false};
 };
 
+} // namespace
+
+// ── Public C ABI for native engine plug-ins ─────────────────────────────────
+
+extern "C" {
+
+VANI_ENGINE_EXPORT int vani_speech_engine_register(
+    const VaniSpeechEngine* engine) {
+    return registry().add(engine, false) ? 1 : 0;
+}
+
+VANI_ENGINE_EXPORT int vani_speech_engine_unregister(const char* name) {
+    if (!name || !name[0]) return 0;
+    return registry().remove(name) ? 1 : 0;
+}
+
+} // extern "C"
+
 // Immortal: detached load/transcribe/flush threads and the live worker capture
 // `this`; destroying the singleton at exit() would race them (and destroying a
 // joinable std::thread member calls std::terminate()).
 // Constructed inside the registrar below, never as a namespace-scope
 // reference: __attribute__((constructor)) can run before dynamic initializers,
 // which registered a null impl (NotInitialized on Android).
-
-} // namespace
 
 #if defined(_MSC_VER)
 static int _vani_speech_autoregister = (vani_speech_register_impl(new VaniSpeechImpl()), 0);

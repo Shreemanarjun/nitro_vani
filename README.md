@@ -202,7 +202,12 @@ partial file).
 
 | Member | Description |
 |---|---|
-| `Future<bool> loadModel(String modelPath)` | load the model (whisper GGML/GGUF; reference engine validates the file) |
+| `List<String> get availableEngines` | registered engine names (built-ins + plug-ins) |
+| `String get activeEngine` | engine backing the loaded model, or `''` |
+| `bool registerEngine(int engineAddress)` | register an external `VaniSpeechEngine` struct pointer |
+| `bool unregisterEngine(String engineName)` | remove an external engine (unload its model first) |
+| `Future<bool> loadModel(String modelPath)` | load the model using the engine claiming its extension, else the default (`whisper` if built in, else `reference`) |
+| `Future<bool> loadModelWithEngine(String engineName, String modelPath)` | load with an explicitly chosen engine |
 | `bool get isModelLoaded` · `void unloadModel()` | lifecycle (`unloadModel` throws while a live session runs) |
 | `Future<Transcript> transcribeFile(String path, String language)` | one-shot from a WAV |
 | `Future<Transcript> transcribePcm(Uint8List pcm, int sampleRate, String language)` | one-shot from a buffer |
@@ -224,10 +229,12 @@ Transcription methods throw until a model is loaded. `language` is an ISO code
 
 ## Transcription (VaniSpeech)
 
-`VaniSpeech` ships a **swappable engine**. The default does real VAD-based
-utterance segmentation with accurate timing; its segment *text* is a
-placeholder. Building with **whisper.cpp** produces real speech-to-text — the
-Dart API is identical either way.
+`VaniSpeech` ships a **pluggable engine** architecture. Built-in engines are
+`reference` (real VAD-based utterance segmentation and timing; placeholder
+text, available in every build) and `whisper` (whisper.cpp, when compiled in).
+Any other runtime — LiteRT/TFLite, ONNX Runtime, sherpa, Vosk, a cloud
+client — plugs in through a small stable C ABI; the Dart API is identical
+either way.
 
 **Per-platform wiring** (all verified transcribing `say`-generated speech —
 "the quick brown fox …"):
@@ -256,8 +263,49 @@ final sub = vani.transcribeStream(
 await vani.startRecording(sampleRate: 16000);
 ```
 
-The whisper backend plugs in at `transcribeSamples()` in
-`src/HybridVaniSpeech.cpp` — `loadModel()` loads the weights there.
+### Custom engines (LiteRT, ONNX, …)
+
+External engines implement the ABI in [`src/vani_speech_engine.h`](src/vani_speech_engine.h):
+`load(path, &error)`, `unload(model)`, `transcribe(model, pcm16k, count, language)`
+and `free_text(text)`. VaniSpeech still owns VAD segmentation, timing, live
+streaming, threading and Dart marshaling; the engine only turns one utterance
+of 16 kHz mono float32 audio into text.
+
+```c
+// my_litert_engine.c — compile into your app or a separate shared library.
+#include "vani_speech_engine.h"
+static void* load(const char* path, char** error) { /* init LiteRT model */ }
+static void unload(void* m) { /* release */ }
+static char* transcribe(void* m, const float* pcm, size_t n, const char* lang) {
+  /* run model, return malloc'd UTF-8 text (NULL/"" = no speech) */
+}
+static void free_text(char* t) { free(t); }
+VANI_ENGINE_EXPORT const VaniSpeechEngine* my_litert_engine(void) {
+  static const VaniSpeechEngine e = {VANI_SPEECH_ENGINE_ABI, "litert",
+      ".tflite,.lite", load, unload, transcribe, free_text};
+  return &e;
+}
+```
+
+Register natively (recommended for statically linked plugins, including iOS)
+by calling `vani_speech_engine_register(my_litert_engine())` before Dart runs,
+or from Dart for a separate shared library (desktop / Android):
+
+```dart
+import 'dart:ffi';
+final lib = DynamicLibrary.open('libmy_litert_engine.so');
+final fn = lib.lookupFunction<Pointer<Void> Function(),
+    Pointer<Void> Function()>('my_litert_engine');
+vani.speech.registerEngine(fn().address);
+print(vani.speech.availableEngines);        // [reference, whisper, litert]
+await vani.speech.loadModel('/models/whisper-tiny.tflite'); // picked by .tflite
+// or force one: await vani.speech.loadModelWithEngine('litert', path);
+```
+
+`example/engines/vani_mock_engine.c` is a complete minimal template that the
+E2E suite compiles, registers and drives. A later-registered engine claiming
+an extension (e.g. `.tflite`) wins over built-ins; unknown extensions fall
+back to the default engine.
 
 ---
 

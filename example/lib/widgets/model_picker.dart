@@ -16,8 +16,8 @@ class ModelPicker extends StatelessWidget {
 
   Future<void> _pickCustom(BuildContext context) async {
     const group = XTypeGroup(
-      label: 'Whisper model',
-      extensions: ['bin', 'gguf'],
+      label: 'Speech model',
+      extensions: ['bin', 'gguf', 'tflite', 'lite', 'model'],
     );
     final file = await openFile(acceptedTypeGroups: [group]);
     if (file != null) await ctrl.loadCustomModel(file.path);
@@ -37,9 +37,27 @@ class ModelPicker extends StatelessWidget {
         const SizedBox(height: 4),
         Watch((context) {
           final loaded = ctrl.modelLoaded.value;
+          final engine = ctrl.activeEngine.value;
           return Text(
-            loaded ? 'Active: ${ctrl.modelKind.value}' : ctrl.modelKind.value,
+            loaded
+                ? 'Active: ${ctrl.modelKind.value}'
+                      '${engine.isEmpty ? '' : ' (engine: $engine)'}'
+                : ctrl.modelKind.value,
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          );
+        }),
+        Watch((context) {
+          final engines = ctrl.availableEngines.value;
+          if (engines.isEmpty) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              'Engines: ${engines.join(', ')}',
+              style: TextStyle(
+                fontSize: 11,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+              ),
+            ),
           );
         }),
         const SizedBox(height: 10),

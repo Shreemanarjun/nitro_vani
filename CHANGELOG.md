@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+* Pluggable transcription engines: stable C ABI in `src/vani_speech_engine.h`
+  with `vani_speech_engine_register` / `vani_speech_engine_unregister`, Dart
+  `registerEngine` / `unregisterEngine` / `loadModelWithEngine` /
+  `listEngines` (`availableEngines`) / `activeEngine`. Built-in `reference`
+  (always) and `whisper` (when compiled) engines; extension-based engine
+  selection for `.tflite`/other models; example mock plug-in + E2E tests.
+* Example model picker accepts `.tflite`/`.lite` files and shows available
+  engines and the active engine.
+
 ### Fixes
 * `transcribeStream`: a failing `startLiveTranscription` now errors + closes the
   stream (no leaked `liveSegments` listener); every cancel/done path awaits the
@@ -24,7 +34,8 @@
 * `startReplay` is WAV-only on every platform (was format-dependent).
 * `trimWav` / `transcodeToWav` delete their partial output on failure.
 * Example: Stop on the playing recording stops it; picking another recording
-  stops and restarts playback; model downloads check the HTTP status.
+  stops and restarts playback; model downloads check the HTTP status; long
+  microphone names no longer overflow the device picker.
 
 ### Packaging
 * One Swift source (`ios/Classes`), symlinked into macOS and both SPM targets.

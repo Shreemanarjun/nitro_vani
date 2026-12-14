@@ -42,6 +42,24 @@ public:
 
     // ── Methods ──────────────────────────────────────────────────────────────
 
+    NitroCppBuffer listEngines() override {
+        // TODO: implement listEngines
+        throw std::runtime_error("Not implemented: listEngines");
+        // return { nullptr, 0 };
+    }
+
+    bool registerEngine(int64_t engineAddress) override {
+        // TODO: implement registerEngine
+        throw std::runtime_error("Not implemented: registerEngine");
+        // return false;
+    }
+
+    bool unregisterEngine(const std::string& engineName) override {
+        // TODO: implement unregisterEngine
+        throw std::runtime_error("Not implemented: unregisterEngine");
+        // return false;
+    }
+
     void loadModel(const std::string& modelPath, NitroError* _nitro_err, int64_t dartPort) override {
         // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
         // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
@@ -49,6 +67,15 @@ public:
         // value 0 — both decode to Dart null. Non-nullable results must
         // always post a real encoded value.
         throw std::runtime_error("Not implemented: loadModel");
+    }
+
+    void loadModelWithEngine(const std::string& engineName, const std::string& modelPath, NitroError* _nitro_err, int64_t dartPort) override {
+        // TODO: on error, populate _nitro_err (hasError/name/message via strdup) before posting.
+        // TODO: post result via Dart_PostCObject_DL(dartPort, ...)
+        // Nullable result? Post EITHER Dart_CObject_kNull OR kInt64 with
+        // value 0 — both decode to Dart null. Non-nullable results must
+        // always post a real encoded value.
+        throw std::runtime_error("Not implemented: loadModelWithEngine");
     }
 
     void unloadModel() override {
@@ -94,6 +121,11 @@ public:
     }
 
     // ── Properties ───────────────────────────────────────────────────────────
+
+    std::string get_activeEngine() const override {
+        // TODO: implement get_activeEngine
+        throw std::runtime_error("Not implemented: get_activeEngine");
+    }
 
     bool get_isModelLoaded() const override {
         // TODO: implement get_isModelLoaded

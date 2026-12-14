@@ -65,7 +65,8 @@ extension NitroVaniStreaming on NitroVani {
     if (path.toLowerCase().endsWith('.wav')) {
       return speech.transcribeFile(path, language);
     }
-    final tmp = '${Directory.systemTemp.path}'
+    final tmp =
+        '${Directory.systemTemp.path}'
         '/vani_decode_${DateTime.now().microsecondsSinceEpoch}.wav';
     await processor.transcodeToWav(path, tmp, sampleRate);
     try {
@@ -107,15 +108,15 @@ extension NitroVaniStreaming on NitroVani {
     // awaits the same in-flight flush. Stop feeding, flush the final
     // transcript (its segments still flow through [segSub]), then close.
     Future<void> finish() => finishing ??= () async {
-          await sourceSub?.cancel();
-          try {
-            if (speech.isTranscribing) await speech.stopLiveTranscription();
-          } catch (e, s) {
-            if (!controller.isClosed) controller.addError(e, s);
-          }
-          await segSub?.cancel();
-          if (!controller.isClosed) unawaited(controller.close());
-        }();
+      await sourceSub?.cancel();
+      try {
+        if (speech.isTranscribing) await speech.stopLiveTranscription();
+      } catch (e, s) {
+        if (!controller.isClosed) controller.addError(e, s);
+      }
+      await segSub?.cancel();
+      if (!controller.isClosed) unawaited(controller.close());
+    }();
 
     void start() {
       segSub = speech.liveSegments.listen((segment) {
@@ -147,6 +148,12 @@ extension NitroVaniStreaming on NitroVani {
     );
     return controller.stream;
   }
+}
+
+extension VaniSpeechEngines on VaniSpeech {
+  /// Names of all registered recognition engines (built-ins + plug-ins), in
+  /// registration order.
+  List<String> get availableEngines => listEngines();
 }
 
 /// A live recording started via [NitroVani.startRecording].
