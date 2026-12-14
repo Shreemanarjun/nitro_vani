@@ -10,20 +10,15 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  nitro: ^0.9.0
+  nitro: ^0.9.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
   build_runner: ^2.15.1
-  nitro_generator: ^0.9.0
-
-dependency_overrides:
-  nitro_generator:
-    path: /Users/shreemanarjunsahu/personal/flutter_package/nitro_ecosystem/packages/nitro_generator
-  nitrogen_cli:
-    path: /Users/shreemanarjunsahu/personal/flutter_package/nitro_ecosystem/packages/nitrogen_cli
+  nitro_generator: ^0.9.3
+  nitrogen_cli: ^0.9.3
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
