@@ -404,33 +404,35 @@ class VaniController {
           // Download beside the target and rename on completion, so an
           // interrupted download never looks like an installed model.
           final part = File('${file.path}.part');
-          final sink = part.openWrite();
-          var received = 0;
-          var cancelled = false;
           try {
-            await for (final chunk in response) {
-              if (_disposed) {
-                cancelled = true;
-                break;
+            final sink = part.openWrite();
+            var received = 0;
+            var cancelled = false;
+            try {
+              await for (final chunk in response) {
+                if (_disposed) {
+                  cancelled = true;
+                  break;
+                }
+                received += chunk.length;
+                sink.add(chunk);
+                if (total > 0) modelDownloadProgress.value = received / total;
               }
-              received += chunk.length;
-              sink.add(chunk);
-              if (total > 0) modelDownloadProgress.value = received / total;
+            } finally {
+              await sink.close();
             }
+            if (cancelled || _disposed) return;
+            if (total > 0 && received != total) {
+              throw HttpException(
+                'incomplete download ($received/$total bytes)',
+              );
+            }
+            await part.rename(file.path);
           } finally {
-            await sink.close();
-          }
-          if (cancelled || _disposed) {
             try {
               if (part.existsSync()) await part.delete();
             } catch (_) {}
-            return;
           }
-          if (total > 0 && received != total) {
-            await part.delete();
-            throw HttpException('incomplete download ($received/$total bytes)');
-          }
-          await part.rename(file.path);
         } finally {
           client.close();
           if (!_disposed) {
