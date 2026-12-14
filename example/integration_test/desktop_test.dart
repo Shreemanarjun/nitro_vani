@@ -10,7 +10,9 @@ import 'vani_suite.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   vaniSuite(
-    vaniTest: (name, body) => test(name, body),
+    // Whisper inference in a debug build outlasts the 30 s default.
+    vaniTest: (name, body) =>
+        test(name, body, timeout: const Timeout(Duration(minutes: 5))),
     ensureMic: () async => null,
   );
 }

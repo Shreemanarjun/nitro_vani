@@ -125,7 +125,10 @@ extension NitroVaniStreaming on NitroVani {
         speech.startLiveTranscription(sampleRate, language);
       } catch (e, s) {
         controller.addError(e, s);
-        finishing = segSub!.cancel().whenComplete(controller.close);
+        // Not chained into close(): closing fires onCancel, which returns
+        // [finishing] — awaiting close() there would deadlock.
+        finishing = segSub!.cancel();
+        unawaited(controller.close());
         return;
       }
       sourceSub = source.listen(
