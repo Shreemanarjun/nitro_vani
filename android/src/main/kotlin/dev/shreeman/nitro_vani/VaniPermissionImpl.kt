@@ -60,10 +60,15 @@ class VaniPermissionImpl : HybridVaniPermissionSpec {
         // Without a foreground Activity the OS dialog cannot be shown.
         val act = activity ?: return current
 
-        val deferred = CompletableDeferred<MicPermissionStatus>()
-        pendingRequest = deferred
-        markRequested()
-        ActivityCompat.requestPermissions(act, arrayOf(RECORD_AUDIO), RECORD_AUDIO_REQUEST_CODE)
+        // Concurrent callers share the one in-flight OS prompt.
+        val (deferred, isNew) = synchronized(this) {
+            pendingRequest?.let { it to false }
+                ?: CompletableDeferred<MicPermissionStatus>().also { pendingRequest = it } to true
+        }
+        if (isNew) {
+            markRequested()
+            ActivityCompat.requestPermissions(act, arrayOf(RECORD_AUDIO), RECORD_AUDIO_REQUEST_CODE)
+        }
         return deferred.await()
     }
 
@@ -71,18 +76,21 @@ class VaniPermissionImpl : HybridVaniPermissionSpec {
         if (requestCode != RECORD_AUDIO_REQUEST_CODE) return false
         val granted =
             grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val act = activity
         val status = when {
             granted -> MicPermissionStatus.GRANTED
+            // No Activity (mid-rotation) → can't read the rationale flag; stay
+            // conservative and report a retryable denial.
+            act == null -> MicPermissionStatus.DENIED
             // Rationale still shown → user can be asked again.
-            activity?.let {
-                ActivityCompat.shouldShowRequestPermissionRationale(it, RECORD_AUDIO)
-            } == true -> MicPermissionStatus.DENIED
+            ActivityCompat.shouldShowRequestPermissionRationale(act, RECORD_AUDIO) ->
+                MicPermissionStatus.DENIED
             // Request completed, no rationale → "Don't ask again" / policy block.
             else -> MicPermissionStatus.DENIEDFOREVER
         }
         _permissionFlow.tryEmit(status)
-        pendingRequest?.complete(status)
-        pendingRequest = null
+        val pending = synchronized(this) { pendingRequest.also { pendingRequest = null } }
+        pending?.complete(status)
         return true
     }
 

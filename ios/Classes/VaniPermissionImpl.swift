@@ -8,7 +8,7 @@ import AppKit
 #endif
 
 /// Native implementation of HybridVaniPermissionProtocol (iOS + macOS).
-/// Keep ios/Classes and macos/Classes copies of this file identical.
+/// Single source: macos/Classes and both SPM Sources dirs symlink here.
 ///
 /// Status is read via AVCaptureDevice (exposes `.restricted`); the prompt is
 /// AVCaptureDevice.requestAccess, which shows the mic dialog on both OSes.

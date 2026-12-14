@@ -1,39 +1,31 @@
-#
-# To learn more about a Podspec see http://guides.cocoapods.org/syntax/podspec.html.
-# Run `pod lib lint nitro_vani.podspec` to validate before publishing.
-#
 Pod::Spec.new do |s|
   s.name             = 'nitro_vani'
-  s.version          = '0.0.1'
-  s.summary          = 'A new Flutter FFI plugin project.'
+  s.version          = '0.4.0'
+  s.summary          = 'Audio capture, playback, PCM/WAV processing and on-device speech-to-text on Nitro FFI.'
   s.description      = <<-DESC
-A new Flutter FFI plugin project.
+Native mic capture and WAV replay, a shared C++ PCM/WAV processing core, and
+whisper.cpp speech-to-text, exposed to Flutter through Nitro FFI.
                        DESC
-  s.homepage         = 'http://example.com'
+  s.homepage         = 'https://github.com/Shreemanarjun/nitro_vani'
   s.license          = { :file => '../LICENSE' }
-  s.author           = { 'Your Company' => 'email@example.com' }
+  s.author           = { 'Shreeman Arjun Sahu' => 'shreemansdev@gmail.com' }
 
-  # This will ensure the source files in Classes/ are included in the native
-  # builds of apps using this FFI plugin. Podspec does not support relative
-  # paths, so Classes contains a forwarder C file that relatively imports
-  # `../src/*` so that the C sources can be shared among all target platforms.
   s.source           = { :path => '.' }
-  s.source_files = 'Classes/**/*'
-
-  # If your plugin requires a privacy manifest, for example if it collects user
-  # data, update the PrivacyInfo.xcprivacy file to describe your plugin's
-  # privacy impact, and then uncomment this line. For more information,
-  # see https://developer.apple.com/documentation/bundleresources/privacy_manifest_files
-  # s.resource_bundles = {'nitro_vani_privacy' => ['nitro_vani/Sources/nitro_vani/PrivacyInfo.xcprivacy']}
-
+  # Classes/ holds forwarders into ../src and symlinks into ios/Classes.
+  s.source_files     = 'Classes/**/*'
   s.dependency 'FlutterMacOS'
-
   s.platform = :osx, '10.15'
+
+  # Same whisper.cpp artifact the SwiftPM build links (scripts/build_whisper_apple.sh).
+  s.vendored_frameworks = 'nitro_vani/whisper.xcframework'
+  s.frameworks       = 'Accelerate'
+
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'CLANG_CXX_LIBRARY' => 'libc++',
-    'HEADER_SEARCH_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/../src/native" "${PODS_TARGET_SRCROOT}/../src" "${PODS_TARGET_SRCROOT}/../lib/src/generated/cpp"'
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) VANI_WHISPER=1',
+    'HEADER_SEARCH_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/../src/native" "${PODS_TARGET_SRCROOT}/../src" "${PODS_TARGET_SRCROOT}/../lib/src/generated/cpp" "${PODS_TARGET_SRCROOT}/nitro_vani/Sources/VaniSpeechCpp/include"',
   }
   s.swift_version = '5.9'
 end

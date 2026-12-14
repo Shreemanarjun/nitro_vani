@@ -202,6 +202,7 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         record.startRecording()
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             record.release()
+            releaseCaptureEffects()
             throw IllegalStateException("AudioRecord failed to start (device busy?)")
         }
 
@@ -260,6 +261,10 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         try { record?.stop() } catch (_: Exception) {}
         thread?.join(2000)
         try { record?.release() } catch (_: Exception) {}
+        releaseCaptureEffects()
+    }
+
+    private fun releaseCaptureEffects() {
         synchronized(captureEffects) {
             captureEffects.forEach { try { it.release() } catch (_: Exception) {} }
             captureEffects.clear()
@@ -340,10 +345,11 @@ class VaniAudioImpl : HybridVaniAudioSpec {
             raf.close()
             throw e
         }
-        if (header.bitsPerSample != 16) {
+        if (header.bitsPerSample != 16 || header.numChannels !in 1..2) {
             raf.close()
             throw IllegalStateException(
-                "Only 16-bit PCM WAV replay is supported (got ${header.bitsPerSample}-bit)"
+                "Only 16-bit mono/stereo PCM WAV replay is supported " +
+                    "(got ${header.bitsPerSample}-bit, ${header.numChannels} ch)"
             )
         }
 
@@ -401,11 +407,13 @@ class VaniAudioImpl : HybridVaniAudioSpec {
                 .coerceIn(0L, replayDataBytes)
             raf.seek(dataStart + clamped)
             replayBytesConsumed = clamped
-            try {
-                track.pause()
-                track.flush()
-                if (!_isReplayPaused) track.play()
-            } catch (_: Exception) {}
+            synchronized(replayLock) { // vs resumeReplay()/pauseReplay()
+                try {
+                    track.pause()
+                    track.flush()
+                    if (!_isReplayPaused) track.play()
+                } catch (_: Exception) {}
+            }
         }
 
         val thread = Thread({
@@ -526,9 +534,12 @@ class VaniAudioImpl : HybridVaniAudioSpec {
     }
 
     override fun resumeReplay() {
-        try { audioTrack?.play() } catch (_: Exception) {}
+        // Under replayLock so play() can't interleave with applyPendingSeek()
+        // on the replay thread (which pauses/flushes/plays the same track).
         synchronized(replayLock) {
+            if (!_isReplaying) return
             _isReplayPaused = false
+            try { audioTrack?.play() } catch (_: Exception) {}
             replayLock.notifyAll()
         }
     }
@@ -566,7 +577,8 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         var haveFmt = false
         while (true) {
             val tag = try { raf.readTag(4) } catch (_: Exception) { break }
-            val size = raf.readIntLE()
+            // Unsigned 32-bit: a set high bit must not turn into a negative skip.
+            val size = raf.readIntLE().toLong() and 0xFFFFFFFFL
             when (tag) {
                 "fmt " -> {
                     val audioFormat = raf.readShortLE()
@@ -575,17 +587,17 @@ class VaniAudioImpl : HybridVaniAudioSpec {
                     sampleRate = raf.readIntLE()
                     raf.skipBytes(6) // ByteRate + BlockAlign
                     bitsPerSample = raf.readShortLE()
-                    if (size > 16) raf.skipBytes(size - 16 + (size and 1))
+                    if (size > 16) raf.skip(size - 16 + (size and 1L))
                     haveFmt = true
                 }
                 "data" -> {
                     check(haveFmt) { "Missing fmt chunk before data" }
                     return WavHeader(
                         sampleRate, numChannels, bitsPerSample,
-                        size.toLong().and(0xFFFFFFFFL),
+                        size,
                     )
                 }
-                else -> raf.skipBytes(size + (size and 1))
+                else -> raf.skip(size + (size and 1L))
             }
         }
         throw IllegalStateException("Missing data chunk in WAV file")
@@ -601,6 +613,9 @@ private fun RandomAccessFile.readIntLE(): Int =
         ((read() and 0xFF) shl 8) or
         ((read() and 0xFF) shl 16) or
         ((read() and 0xFF) shl 24)
+
+/** Seeks forward [n] bytes; past EOF the next read fails and parsing stops. */
+private fun RandomAccessFile.skip(n: Long) = seek(filePointer + n)
 
 private fun RandomAccessFile.readShortLE(): Int =
     (read() and 0xFF) or ((read() and 0xFF) shl 8)

@@ -8,7 +8,7 @@ import PackageDescription
 //
 // VaniSpeechCpp links a vendored whisper.cpp xcframework (device + simulator
 // arm64) for real speech-to-text. Regenerate it with
-// scripts/build_whisper_ios_sim.sh after scripts/fetch_whisper.sh.
+// scripts/build_whisper_apple.sh ios after scripts/fetch_whisper.sh.
 let package = Package(
   name: "nitro_vani",
   platforms: [.iOS(.v13)],

@@ -45,7 +45,7 @@ let package = Package(
             ]
         ),
         // Real whisper.cpp STT on macOS (vendored arm64 xcframework, built by
-        // scripts/build_whisper_macos.sh). VaniSpeechCpp defines VANI_WHISPER.
+        // scripts/build_whisper_apple.sh macos). VaniSpeechCpp defines VANI_WHISPER.
         .binaryTarget(name: "whisper", path: "whisper.xcframework"),
         .target(
             name: "VaniSpeechCpp",
