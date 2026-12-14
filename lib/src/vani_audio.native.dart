@@ -37,9 +37,11 @@ abstract class VaniAudio extends HybridObject {
   Future<void> stopCapture();
 
   /// Pauses chunk emission without releasing the device.
+  @nitroFast
   void pauseCapture();
 
   /// Resumes chunk emission after [pauseCapture].
+  @nitroFast
   void resumeCapture();
 
   /// Live 16-bit mono PCM chunks (zero-copy).

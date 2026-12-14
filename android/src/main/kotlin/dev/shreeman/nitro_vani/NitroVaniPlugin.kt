@@ -13,9 +13,6 @@ class NitroVaniPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPerm
         init {
             System.loadLibrary("vani_permission")
             System.loadLibrary("vani_audio")
-            // vani_processor is pure C++ — loading triggers its auto-registration.
-            System.loadLibrary("vani_processor")
-            System.loadLibrary("vani_speech")
         }
     }
 

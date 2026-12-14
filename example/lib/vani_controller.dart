@@ -611,6 +611,22 @@ class VaniController {
     isLoading.value = true;
     error.value = null;
     try {
+      // Ensure microphone permission BEFORE any capture/transcription setup —
+      // otherwise startCapture throws SecurityException and we'd have to unwind
+      // a half-started session. Request it (shows the OS dialog) if needed.
+      if (permissionStatus.value != plugin.MicPermissionStatus.granted) {
+        final status = await _vani.permission.requestPermission();
+        permissionStatus.value = status;
+        if (status != plugin.MicPermissionStatus.granted) {
+          error.value =
+              status == plugin.MicPermissionStatus.deniedForever ||
+                      status == plugin.MicPermissionStatus.restricted
+                  ? 'Microphone access is blocked — enable it in Settings.'
+                  : 'Microphone permission is required to record.';
+          return; // the finally below resets isLoading
+        }
+      }
+
       // Always write a file when transcribing so the transcript's chunk links
       // can play back exactly the audio that was transcribed (the transcript is
       // useless to replay without its source recording).
@@ -695,43 +711,56 @@ class VaniController {
 
   Future<void> stopCapture() async {
     isLoading.value = true;
-    // Tear down live transcription first so the source stream ends cleanly.
-    await _transcriptSub?.cancel();
-    _transcriptSub = null;
+    // Stop the mic and finalize the WAV FIRST so recording halts immediately
+    // and the UI updates right away — never blocked behind the (potentially
+    // slow) transcription flush, which used to run before this.
+    isCapturing.value = false;
+    isCapturepaused.value = false;
+    var bytesWritten = 0;
     try {
-      final bytesWritten = await _session?.stop() ?? 0;
-      _session = null;
-      final savedPath = recordingFilePath.value;
-      if (savedPath != null) {
-        error.value = null;
-        recordingFilePath.value = null;
-        // This finalized WAV is exactly the audio that was transcribed — make
-        // the transcript's chunk links play it, and persist the transcript as a
-        // JSON sidecar next to the WAV so it can be reopened later.
-        if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
-          transcriptSourceFile.value = savedPath;
-          await _saveTranscriptSidecar(savedPath);
-        }
-        await refreshRecordings();
-        if (bytesWritten == 0) {
-          error.value = 'Recording saved, but no audio data was captured';
-        }
-      }
+      bytesWritten = await _session?.stop() ?? 0;
     } catch (e) {
       error.value = e.toString();
-    } finally {
-      await _pcmSub?.cancel();
-      _pcmSub = null;
-      isCapturing.value = false;
-      isCapturepaused.value = false;
-      rmsLevel.value = 0.0;
-      peakLevel.value = 0.0;
-      peakHold.value = 0.0;
-      scopeSamples.value = const [];
-      spectrumBins.value = const [];
-      isSpeechActive.value = false;
-      isLoading.value = false;
     }
+    _session = null;
+    await _pcmSub?.cancel();
+    _pcmSub = null;
+    rmsLevel.value = 0.0;
+    peakLevel.value = 0.0;
+    peakHold.value = 0.0;
+    scopeSamples.value = const [];
+    spectrumBins.value = const [];
+    isSpeechActive.value = false;
+
+    // Tear down live transcription (flushes the final segment). Bounded so a
+    // slow engine (e.g. whisper on an emulator) can never wedge Stop.
+    try {
+      await _transcriptSub
+          ?.cancel()
+          .timeout(const Duration(seconds: 5), onTimeout: () {});
+    } catch (_) {}
+    _transcriptSub = null;
+    // Let the native flush settle (bounded) so the sidecar has the full
+    // transcript, without hanging Stop if it doesn't.
+    final sw = Stopwatch()..start();
+    while (_vani.speech.isTranscribing && sw.elapsedMilliseconds < 5000) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    // Persist the recording + its transcript sidecar.
+    final savedPath = recordingFilePath.value;
+    if (savedPath != null) {
+      recordingFilePath.value = null;
+      if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
+        transcriptSourceFile.value = savedPath;
+        await _saveTranscriptSidecar(savedPath);
+      }
+      await refreshRecordings();
+      if (bytesWritten == 0 && error.value == null) {
+        error.value = 'Recording saved, but no audio data was captured';
+      }
+    }
+    isLoading.value = false;
   }
 
   /// Feeds the level meter, rolling waveform, oscilloscope, spectrum, and

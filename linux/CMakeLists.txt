@@ -22,6 +22,7 @@ set(nitro_vani_bundled_libraries
   $<TARGET_FILE:vani_permission>
   $<TARGET_FILE:vani_audio>
   $<TARGET_FILE:vani_processor>
+  $<TARGET_FILE:vani_speech>
   PARENT_SCOPE
 )
 

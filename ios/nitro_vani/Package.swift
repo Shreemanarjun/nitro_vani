@@ -18,18 +18,20 @@ let package = Package(
   dependencies: [
     .package(name: "FlutterFramework", path: "../FlutterFramework"),
   ],
+  // Nitro 0.7 bridges include nitro_completion_batch.h / nitro_background.h /
+  // nitro_worker_pool.h, which `nitrogen link` only copies into Sources/NitroVaniCpp/include.
   targets: [
     .target(
       name: "VaniPermissionCpp",
       path: "Sources/VaniPermissionCpp",
       publicHeadersPath: "include",
-      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
+      cxxSettings: [.headerSearchPath("include"), .headerSearchPath("../NitroVaniCpp/include"), .unsafeFlags(["-std=c++17"])]
     ),
     .target(
       name: "VaniAudioCpp",
       path: "Sources/VaniAudioCpp",
       publicHeadersPath: "include",
-      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
+      cxxSettings: [.headerSearchPath("include"), .headerSearchPath("../NitroVaniCpp/include"), .unsafeFlags(["-std=c++17"])]
     ),
     .binaryTarget(name: "whisper", path: "whisper.xcframework"),
     .target(
@@ -38,7 +40,7 @@ let package = Package(
       path: "Sources/VaniSpeechCpp",
       publicHeadersPath: "include",
       cxxSettings: [
-        .headerSearchPath("include"),
+        .headerSearchPath("include"), .headerSearchPath("../NitroVaniCpp/include"),
         .define("VANI_WHISPER"),
         .unsafeFlags(["-std=c++17"]),
       ],
@@ -48,7 +50,7 @@ let package = Package(
       name: "VaniProcessorCpp",
       path: "Sources/VaniProcessorCpp",
       publicHeadersPath: "include",
-      cxxSettings: [.headerSearchPath("include"), .unsafeFlags(["-std=c++17"])]
+      cxxSettings: [.headerSearchPath("include"), .headerSearchPath("../NitroVaniCpp/include"), .unsafeFlags(["-std=c++17"])]
     ),
     .target(
       name: "nitro_vani",

@@ -52,6 +52,7 @@ abstract class VaniProcessor extends HybridObject {
   // ── Analysis / conversion (16-bit mono PCM in) ──
 
   /// RMS and peak levels of a PCM buffer, normalized to 0.0–1.0.
+  @nitroFast
   LevelInfo computeLevels(@zeroCopy Uint8List pcm);
 
   /// Linear-interpolation resampler for 16-bit mono PCM.
