@@ -198,9 +198,15 @@ void fftRadix2(double* re, double* im, size_t n) {
     }
 }
 
+// RIFF sizes are 32-bit: saturate rather than wrap for >4 GiB payloads.
+uint32_t clampU32(uint64_t v) { return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v; }
+
 // ── Streaming WAV writer state ───────────────────────────────────────────────
 
+// Each writer has its own mutex so slow disk I/O on one file never blocks the
+// others; g_writersMutex only guards the handle map.
 struct WavWriter {
+    std::mutex mutex;
     FILE* fp = nullptr;
     std::string path;
     uint32_t sampleRate = 0;
@@ -211,18 +217,25 @@ struct WavWriter {
 };
 
 std::mutex g_writersMutex;
-std::unordered_map<int64_t, std::unique_ptr<WavWriter>> g_writers;
+std::unordered_map<int64_t, std::shared_ptr<WavWriter>> g_writers;
 std::atomic<int64_t> g_nextHandle{1};
 
-std::unique_ptr<WavWriter> takeWriter(int64_t handle) {
+std::shared_ptr<WavWriter> findWriter(int64_t handle, bool remove) {
     std::lock_guard<std::mutex> lock(g_writersMutex);
     auto it = g_writers.find(handle);
     if (it == g_writers.end()) {
         throw std::runtime_error("Invalid or already-closed WAV writer handle: " +
                                  std::to_string(handle));
     }
-    auto writer = std::move(it->second);
-    g_writers.erase(it);
+    auto writer = it->second;
+    if (remove) g_writers.erase(it);
+    return writer;
+}
+
+// Removes the writer and waits for any in-flight append/checkpoint on it.
+std::shared_ptr<WavWriter> takeWriter(int64_t handle) {
+    auto writer = findWriter(handle, true);
+    std::lock_guard<std::mutex> lock(writer->mutex);
     return writer;
 }
 
@@ -268,7 +281,7 @@ public:
         if (std::fwrite(header, 1, kWavHeaderSize, file.get()) != kWavHeaderSize) {
             throw std::runtime_error("Failed to write WAV header to '" + path + "'");
         }
-        auto writer = std::make_unique<WavWriter>();
+        auto writer = std::make_shared<WavWriter>();
         writer->fp = file.release();
         writer->path = path;
         writer->sampleRate = (uint32_t)sampleRate;
@@ -282,13 +295,9 @@ public:
     void wavWriterAppend(int64_t handle, const uint8_t* pcm, size_t pcm_length) override {
         if (pcm_length == 0) return;
         if (!pcm) throw std::runtime_error("Null PCM buffer");
-        std::lock_guard<std::mutex> lock(g_writersMutex);
-        auto it = g_writers.find(handle);
-        if (it == g_writers.end()) {
-            throw std::runtime_error("Invalid or already-closed WAV writer handle: " +
-                                     std::to_string(handle));
-        }
-        WavWriter& writer = *it->second;
+        auto writerPtr = findWriter(handle, false);
+        WavWriter& writer = *writerPtr;
+        std::lock_guard<std::mutex> lock(writer.mutex);
         if (std::fwrite(pcm, 1, pcm_length, writer.fp) != pcm_length) {
             throw std::runtime_error("Failed to append PCM to '" + writer.path + "'");
         }
@@ -304,10 +313,9 @@ public:
         // so the worker thread may safely fill it before posting.
         std::thread([writer = std::move(writerPtr), _nitro_err, dartPort]() mutable {
             const uint64_t dataBytes = writer->dataBytes;
-            const uint32_t clamped =
-                dataBytes > UINT32_MAX ? UINT32_MAX : (uint32_t)dataBytes;
             uint8_t header[kWavHeaderSize];
-            buildWavHeader(header, writer->sampleRate, writer->channels, 16, clamped);
+            buildWavHeader(header, writer->sampleRate, writer->channels, 16,
+                           clampU32(dataBytes));
             bool ok = std::fflush(writer->fp) == 0 &&
                       std::fseek(writer->fp, 0, SEEK_SET) == 0 &&
                       std::fwrite(header, 1, kWavHeaderSize, writer->fp) == kWavHeaderSize &&
@@ -340,18 +348,13 @@ public:
     }
 
     int64_t wavWriterCheckpoint(int64_t handle) override {
-        std::lock_guard<std::mutex> lock(g_writersMutex);
-        auto it = g_writers.find(handle);
-        if (it == g_writers.end()) {
-            throw std::runtime_error("Invalid or already-closed WAV writer handle: " +
-                                     std::to_string(handle));
-        }
-        WavWriter& writer = *it->second;
+        auto writerPtr = findWriter(handle, false);
+        WavWriter& writer = *writerPtr;
+        std::lock_guard<std::mutex> lock(writer.mutex);
         const uint64_t dataBytes = writer.dataBytes;
-        const uint32_t clamped =
-            dataBytes > UINT32_MAX ? UINT32_MAX : (uint32_t)dataBytes;
         uint8_t header[kWavHeaderSize];
-        buildWavHeader(header, writer.sampleRate, writer.channels, 16, clamped);
+        buildWavHeader(header, writer.sampleRate, writer.channels, 16,
+                       clampU32(dataBytes));
         // Patch the header in place, then return to the append position so the
         // file stays valid+playable after a crash without disturbing writes.
         const long resume = std::ftell(writer.fp);
@@ -455,8 +458,8 @@ public:
                 }
 
                 // Patch the header now that the length is known.
-                const uint32_t dataBytes = (uint32_t)(totalFrames * 2);
-                buildWavHeader(header, (uint32_t)sampleRate, 1, 16, dataBytes);
+                buildWavHeader(header, (uint32_t)sampleRate, 1, 16,
+                               clampU32(totalFrames * 2));
                 if (std::fflush(out.get()) != 0 ||
                     std::fseek(out.get(), 0, SEEK_SET) != 0 ||
                     std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
@@ -474,8 +477,9 @@ public:
     NitroCppBuffer wavReadPcm(const std::string& path) override {
         auto file = openFile(path, "rb");
         const ParsedWav wav = parseWavHeader(file.get(), path);
-        if (wav.audioFormat != 1 || wav.bitsPerSample != 16) {
-            throw std::runtime_error("Only 16-bit PCM WAV is supported: " + path);
+        if (wav.audioFormat != 1 || wav.bitsPerSample != 16 || wav.channels != 1) {
+            // The DSP functions all take 16-bit mono PCM.
+            throw std::runtime_error("Only 16-bit mono PCM WAV is supported: " + path);
         }
         if (std::fseek(file.get(), wav.dataOffset, SEEK_SET) != 0) {
             throw std::runtime_error("Seek failed in '" + path + "'");
@@ -652,7 +656,7 @@ public:
                 auto out = openFile(outPath, "wb");
                 uint8_t header[kWavHeaderSize];
                 buildWavHeader(header, wav.sampleRate, wav.channels, 16,
-                               (uint32_t)rangeBytes);
+                               clampU32(rangeBytes));
                 if (std::fwrite(header, 1, kWavHeaderSize, out.get()) != kWavHeaderSize) {
                     throw std::runtime_error("trimWav: header write failed");
                 }
@@ -733,8 +737,7 @@ public:
                     (uint64_t)dst.dataBytes + srcWav.dataBytes;
                 uint8_t header[kWavHeaderSize];
                 buildWavHeader(header, dst.sampleRate, dst.channels, 16,
-                               newBytes > UINT32_MAX ? UINT32_MAX
-                                                     : (uint32_t)newBytes);
+                               clampU32(newBytes));
                 // Canonical 44-byte layout is required for the header patch.
                 if (dst.dataOffset != (long)kWavHeaderSize) {
                     throw std::runtime_error(

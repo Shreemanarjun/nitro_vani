@@ -38,26 +38,20 @@ class NitroVani {
     int sampleRate = 16000,
     String? outputFile,
   }) async {
-    int? handle;
-    StreamSubscription<PcmChunk>? sub;
-    if (outputFile != null) {
-      handle = processor.wavWriterOpen(outputFile, sampleRate, 1);
-      sub = audio.pcmStream.listen(
-        (chunk) => processor.wavWriterAppend(handle!, chunk.pcmData),
-      );
-    }
+    final handle = outputFile == null
+        ? null
+        : processor.wavWriterOpen(outputFile, sampleRate, 1);
+    final session = RecordingSession._(this, handle, outputFile);
     try {
       await audio.startCapture(sampleRate);
     } catch (_) {
-      await sub?.cancel();
-      if (handle != null) processor.wavWriterAbort(handle);
+      await session._release(finalize: false);
       rethrow;
     }
-    return RecordingSession._(this, handle, sub, outputFile);
+    return session;
   }
 }
 
-/// A live recording started via [NitroVani.startRecording].
 extension NitroVaniStreaming on NitroVani {
   /// Transcribes an audio file of ANY supported format (WAV / MP3 / FLAC).
   /// WAV goes straight to [VaniSpeech.transcribeFile]; other formats are first
@@ -107,56 +101,67 @@ extension NitroVaniStreaming on NitroVani {
     late StreamController<TranscriptSegment> controller;
     StreamSubscription<Uint8List>? sourceSub;
     StreamSubscription<TranscriptSegment>? segSub;
-    var finishing = false;
+    Future<void>? finishing;
 
-    void addSegment(TranscriptSegment segment) {
-      if (!controller.isClosed) controller.add(segment);
-    }
-
-    // Idempotent teardown: stop feeding, flush the final transcript (its
-    // segments still flow through [segSub] into the controller), then close.
-    Future<void> finish({required bool closeController}) async {
-      if (finishing) return;
-      finishing = true;
-      await sourceSub?.cancel();
-      sourceSub = null;
-      if (speech.isTranscribing) {
-        await speech.stopLiveTranscription();
-      }
-      await segSub?.cancel();
-      segSub = null;
-      if (closeController && !controller.isClosed) {
-        await controller.close();
-      }
-    }
+    // Idempotent teardown shared by onDone / onError / onCancel: every caller
+    // awaits the same in-flight flush. Stop feeding, flush the final
+    // transcript (its segments still flow through [segSub]), then close.
+    Future<void> finish() => finishing ??= () async {
+          await sourceSub?.cancel();
+          try {
+            if (speech.isTranscribing) await speech.stopLiveTranscription();
+          } catch (e, s) {
+            if (!controller.isClosed) controller.addError(e, s);
+          }
+          await segSub?.cancel();
+          if (!controller.isClosed) unawaited(controller.close());
+        }();
 
     void start() {
-      segSub = speech.liveSegments.listen(addSegment);
-      speech.startLiveTranscription(sampleRate, language);
+      segSub = speech.liveSegments.listen((segment) {
+        if (!controller.isClosed) controller.add(segment);
+      });
+      try {
+        speech.startLiveTranscription(sampleRate, language);
+      } catch (e, s) {
+        controller.addError(e, s);
+        finishing = segSub!.cancel().whenComplete(controller.close);
+        return;
+      }
       sourceSub = source.listen(
         speech.feedAudio,
-        onDone: () => finish(closeController: true),
+        onDone: finish,
         onError: (Object e, StackTrace s) {
           if (!controller.isClosed) controller.addError(e, s);
-          finish(closeController: true);
+          finish();
         },
       );
     }
 
     controller = StreamController<TranscriptSegment>(
       onListen: start,
-      onCancel: () => finish(closeController: false),
+      onCancel: finish,
     );
     return controller.stream;
   }
 }
 
+/// A live recording started via [NitroVani.startRecording].
 class RecordingSession {
-  RecordingSession._(this._vani, this._wavHandle, this._sub, this.outputFile);
+  RecordingSession._(this._vani, this._wavHandle, this.outputFile) {
+    final handle = _wavHandle;
+    if (handle != null) {
+      _sub = _vani.audio.pcmStream.listen((chunk) {
+        _chunks++;
+        _vani.processor.wavWriterAppend(handle, chunk.pcmData);
+      });
+    }
+  }
 
   final NitroVani _vani;
   final int? _wavHandle;
-  final StreamSubscription<PcmChunk>? _sub;
+  StreamSubscription<PcmChunk>? _sub;
+  var _chunks = 0;
 
   /// The WAV file being written, or null for a live-only session.
   final String? outputFile;
@@ -170,13 +175,7 @@ class RecordingSession {
     _stopped = true;
     // Native capture thread is joined after this — no further emits.
     await _vani.audio.stopCapture();
-    // Let chunks already posted to the Dart port drain into the writer.
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    await _sub?.cancel();
-    if (_wavHandle != null) {
-      return _vani.processor.wavWriterFinalize(_wavHandle);
-    }
-    return 0;
+    return _release(finalize: true);
   }
 
   /// Stops capture and deletes the partial file instead of finalizing it.
@@ -184,9 +183,24 @@ class RecordingSession {
     if (_stopped) return;
     _stopped = true;
     await _vani.audio.stopCapture();
-    await _sub?.cancel();
-    if (_wavHandle != null) {
-      _vani.processor.wavWriterAbort(_wavHandle);
+    await _release(finalize: false);
+  }
+
+  Future<int> _release({required bool finalize}) async {
+    final handle = _wavHandle;
+    if (finalize && _sub != null) {
+      // Chunks already posted to the Dart port (and coalesced batches flushed
+      // on ack) can still be queued: wait until the stream goes quiet.
+      for (var i = 0; i < 50; i++) {
+        final seen = _chunks;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        if (_chunks == seen) break;
+      }
     }
+    await _sub?.cancel();
+    if (handle == null) return 0;
+    if (finalize) return _vani.processor.wavWriterFinalize(handle);
+    _vani.processor.wavWriterAbort(handle);
+    return 0;
   }
 }

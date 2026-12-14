@@ -45,7 +45,8 @@ abstract class VaniProcessor extends HybridObject {
   /// Parses the WAV header only. Throws on a malformed or missing file.
   WavInfo wavInfo(String path);
 
-  /// Reads the whole PCM payload of a 16-bit WAV file (zero-copy return).
+  /// Reads the whole PCM payload of a 16-bit mono WAV file (zero-copy
+  /// return). Throws for other layouts — the DSP functions expect mono.
   @zeroCopy
   Uint8List wavReadPcm(String path);
 

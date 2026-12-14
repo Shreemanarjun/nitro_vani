@@ -797,7 +797,7 @@ void main() {
     vani.speech.unloadModel();
   });
 
-  patrolTest('rapid live start/stop cycles are safe (worker lifecycle)',
+  patrolTest('rapid live start-stop cycles are safe (worker lifecycle)',
       ($) async {
     if (!await loadReferenceEngine()) return; // whisper build — skip
     // Each session spawns a background inference worker; each stop joins it.

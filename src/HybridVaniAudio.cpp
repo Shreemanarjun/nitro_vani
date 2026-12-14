@@ -54,6 +54,10 @@ class ChunkPool {
 public:
     static constexpr size_t kPoolSlots = 64;
 
+    ~ChunkPool() {
+        for (Slot& s : _slots) std::free(s.data);
+    }
+
     uint8_t* acquire(size_t bytes) {
         const size_t slot = _next.fetch_add(1) % kPoolSlots;
         std::lock_guard<std::mutex> lock(_mutex);
@@ -194,8 +198,11 @@ public:
             }
 
             // Decode to 16-bit mono at the file's own sample rate.
+            // WAV only, matching the spec and the Android/Apple backends —
+            // other formats go through VaniProcessor.transcodeToWav first.
             ma_decoder_config decoderConfig =
                 ma_decoder_config_init(ma_format_s16, 1, 0);
+            decoderConfig.encodingFormat = ma_encoding_format_wav;
             ma_result result =
                 ma_decoder_init_file(filePath.c_str(), &decoderConfig, &_decoder);
             if (result != MA_SUCCESS) {
@@ -489,6 +496,16 @@ private:
             case ma_device_notification_type_interruption_ended:
                 self->emit_audioEvents(AUDIOSESSIONEVENT_INTERRUPTION_ENDED);
                 break;
+            case ma_device_notification_type_stopped:
+                // stopCapture() clears _isCapturing before uninit, so a stop
+                // while still capturing means the device went away (unplug).
+                // ponytail: miniaudio has no hot-plug-in event, so
+                // deviceConnected is not reported on Windows/Linux.
+                if (notification->pDevice == &self->_captureDevice &&
+                    self->_isCapturing.load()) {
+                    self->emit_audioEvents(AUDIOSESSIONEVENT_DEVICE_DISCONNECTED);
+                }
+                break;
             default:
                 break;
         }
@@ -567,7 +584,9 @@ private:
     bool _contextReady = false;
 };
 
-VaniAudioDesktopImpl g_audioImpl;
+// Immortal: detached async/watcher threads capture `this`, so the singleton
+// must outlive static destruction at process exit.
+VaniAudioDesktopImpl& g_audioImpl = *new VaniAudioDesktopImpl();
 
 } // namespace
 

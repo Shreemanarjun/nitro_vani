@@ -333,6 +333,7 @@ Transcript buildTranscript(const int16_t* samples, size_t count, int sampleRate,
     std::string full;
     for (const auto& u : utterances) {
         auto seg = toSegment(u, samples, count, sampleRate, language, true);
+        if (seg.text.empty()) continue; // whisper dropped non-speech
         if (!full.empty()) full += " ";
         full += seg.text;
         t.segments.push_back(std::move(seg));
@@ -347,19 +348,6 @@ Transcript buildTranscript(const int16_t* samples, size_t count, int sampleRate,
 
 class VaniSpeechImpl final : public HybridVaniSpeech {
 public:
-    // Stop and join the live worker before its std::thread member is destroyed
-    // — destroying a joinable std::thread calls std::terminate() (the SIGABRT
-    // seen when the app is quit mid-recording, as the global impl is torn down
-    // at exit()).
-    ~VaniSpeechImpl() override {
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _liveStop.store(true);
-        }
-        _liveCv.notify_all();
-        joinWorkerOnce();
-    }
-
     // ── Model lifecycle ──
 
     void loadModel(const std::string& modelPath, NitroError* _nitro_err,
@@ -411,6 +399,10 @@ public:
 
     void unloadModel() override {
         std::lock_guard<std::mutex> lock(_mutex);
+        if (_transcribing.load()) {
+            throw std::runtime_error(
+                "Stop the live session before unloading the model");
+        }
         _modelLoaded.store(false);
         _modelPath.clear();
 #ifdef VANI_WHISPER
@@ -452,6 +444,12 @@ public:
         if (!_modelLoaded.load()) {
             fillError(_nitro_err, "StateError",
                       "No model loaded — call loadModel() first");
+            postNull(dartPort);
+            return;
+        }
+        if (sampleRate <= 0 || (pcm == nullptr && pcm_length > 0)) {
+            fillError(_nitro_err, "ArgumentError",
+                      "Invalid PCM input (sampleRate must be > 0)");
             postNull(dartPort);
             return;
         }
@@ -552,11 +550,12 @@ public:
                 if (absEnd <= emittedUpTo) continue;
                 auto seg = toSegment(u, samples.data(), samples.size(), rate,
                                      lang, true);
+                emittedUpTo = absEnd;
+                if (seg.text.empty()) continue;
                 seg.startMs = base + u.startMs;
                 seg.endMs = absEnd;
                 emit_liveSegments(seg.toNativeBuffer());
                 finalized.push_back(seg);
-                emittedUpTo = absEnd;
             }
 
             Transcript t;
@@ -651,10 +650,11 @@ private:
                                          lang, true);
                     seg.startMs = absStart;
                     seg.endMs = absEnd;
-                    emit_liveSegments(seg.toNativeBuffer());
+                    const bool speech = !seg.text.empty();
+                    if (speech) emit_liveSegments(seg.toNativeBuffer());
                     {
                         std::lock_guard<std::mutex> lock(_mutex);
-                        _liveFinalized.push_back(seg);
+                        if (speech) _liveFinalized.push_back(seg);
                         _liveEmittedUpToMs = absEnd;
                     }
                     emittedUpTo = absEnd;
@@ -665,6 +665,7 @@ private:
                     lastPartial = now;
                     auto seg = toSegment(u, samples.data(), samples.size(), rate,
                                          lang, false);
+                    if (seg.text.empty()) continue;
                     seg.startMs = absStart;
                     seg.endMs = absEnd;
                     emit_liveSegments(seg.toNativeBuffer());
@@ -705,7 +706,10 @@ private:
     std::atomic<bool> _liveStop{false};
 };
 
-VaniSpeechImpl g_speechImpl;
+// Immortal: detached load/transcribe/flush threads and the live worker capture
+// `this`; destroying the singleton at exit() would race them (and destroying a
+// joinable std::thread member calls std::terminate()).
+VaniSpeechImpl& g_speechImpl = *new VaniSpeechImpl();
 
 } // namespace
 
