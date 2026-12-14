@@ -200,7 +200,7 @@ class VaniController {
     // Drives the player position from the native getter and detects natural
     // end-of-file completion.
     _replayPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (!isReplaying.value) return;
+      if (_disposed || !isReplaying.value) return;
       if (!_vani.audio.isReplaying) {
         isReplaying.value = false;
         isReplayPaused.value = false;
@@ -225,6 +225,7 @@ class VaniController {
     // Auto-pause on interruptions/unplugs — what users expect from a
     // real recorder instead of capturing through a phone call.
     _eventsSub = _vani.audio.audioEvents.listen((event) {
+      if (_disposed) return;
       final disruptive =
           event == plugin.AudioSessionEvent.interruptionBegan ||
           event == plugin.AudioSessionEvent.deviceDisconnected;
@@ -512,7 +513,7 @@ class VaniController {
   /// so only one ever plays. No-op while capturing or when the transcript has
   /// no saved source file.
   Future<bool> playChunk(int startMs, int endMs) async {
-    if (isCapturing.value) return false;
+    if (_disposed || isCapturing.value) return false;
     // Play the EXACT recording this transcript was produced from — not just the
     // newest file — so the audio matches the transcribed words.
     final path = transcriptSourceFile.value;
@@ -521,11 +522,13 @@ class VaniController {
     try {
       if (replayFilePath.value != path) {
         await startReplay(path); // loads + begins playing from 0
+        if (_disposed) return false;
       }
       final durationMs = replayDurationMs.value;
       if (durationMs <= 0) return false;
       _playingChunkEndMs = endMs;
       await seekReplayToFraction((startMs / durationMs).clamp(0.0, 1.0));
+      if (_disposed) return false;
       if (isReplayPaused.value) resumeReplay();
       // Arm the auto-stop only after the seek settled at the chunk start, so a
       // stale pre-seek position can't stop it immediately.
@@ -533,7 +536,7 @@ class VaniController {
       playingChunkStart.value = startMs;
       return true;
     } catch (_) {
-      playingChunkStart.value = null;
+      if (!_disposed) playingChunkStart.value = null;
       return false;
     } finally {
       _chunkSeeking = false;
@@ -542,6 +545,7 @@ class VaniController {
 
   /// Stops chunk playback started from the transcript links.
   Future<void> stopChunkPlayback() async {
+    if (_disposed) return;
     playingChunkStart.value = null;
     await stopReplay();
   }
@@ -557,6 +561,7 @@ class VaniController {
   /// Writes the current transcript (segments with timing, confidence, and
   /// per-segment engine latency) plus session metadata next to [wavPath].
   Future<void> _saveTranscriptSidecar(String wavPath) async {
+    if (_disposed) return;
     try {
       final segs = transcriptSegments.value;
       var durationMs = segs.isEmpty ? 0 : segs.last.endMs;
@@ -596,6 +601,7 @@ class VaniController {
   /// playable source (so chunk links play THIS recording). Clears the workspace
   /// when the recording has no transcript. Returns true if one was loaded.
   Future<bool> loadRecordingTranscript(String wavPath) async {
+    if (_disposed) return false;
     final file = File(_sidecarPath(wavPath));
     if (!file.existsSync()) {
       _liveSegments.clear();
@@ -610,6 +616,7 @@ class VaniController {
     try {
       final data =
           jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      if (_disposed) return false;
       final raw = (data['segments'] as List?) ?? const [];
       final segs = <plugin.TranscriptSegment>[
         for (final e in raw)
@@ -640,7 +647,9 @@ class VaniController {
   /// Opens a saved recording: loads its stored transcript into the workspace
   /// and starts playback.
   Future<void> openRecording(String wavPath) async {
+    if (_disposed) return;
     await loadRecordingTranscript(wavPath);
+    if (_disposed) return;
     await startReplay(wavPath);
   }
 
@@ -656,32 +665,37 @@ class VaniController {
   }
 
   Future<void> selectInputDevice(String deviceId) async {
+    if (_disposed) return;
     try {
       await _vani.audio.setInputDevice(deviceId);
+      if (_disposed) return;
       selectedInputDevice.value = deviceId;
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
   }
 
   Future<void> openSettings() async {
+    if (_disposed) return;
     try {
       await _vani.permission.openSettings();
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
   }
 
   static const _speedSteps = [1.0, 1.25, 1.5, 2.0, 0.5, 0.75];
 
   Future<void> cycleReplaySpeed() async {
+    if (_disposed) return;
     final index = _speedSteps.indexOf(replaySpeed.value);
     final next = _speedSteps[(index + 1) % _speedSteps.length];
     try {
       await _vani.audio.setReplaySpeed(next);
+      if (_disposed) return;
       replaySpeed.value = next;
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
   }
 
@@ -717,32 +731,39 @@ class VaniController {
   // --- Permission ---
 
   Future<void> checkPermission() async {
+    if (_disposed) return;
     isLoading.value = true;
     error.value = null;
     try {
-      permissionStatus.value = await _vani.permission.checkPermission();
+      final status = await _vani.permission.checkPermission();
+      if (_disposed) return;
+      permissionStatus.value = status;
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     } finally {
-      isLoading.value = false;
+      if (!_disposed) isLoading.value = false;
     }
   }
 
   Future<void> requestPermission() async {
+    if (_disposed) return;
     isLoading.value = true;
     error.value = null;
     try {
-      permissionStatus.value = await _vani.permission.requestPermission();
+      final status = await _vani.permission.requestPermission();
+      if (_disposed) return;
+      permissionStatus.value = status;
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     } finally {
-      isLoading.value = false;
+      if (!_disposed) isLoading.value = false;
     }
   }
 
   // --- Capture ---
 
   Future<void> startCapture() async {
+    if (_disposed) return;
     if (isCapturing.value || isLoading.value) return; // double-tap guard
     isLoading.value = true;
     error.value = null;
@@ -752,6 +773,7 @@ class VaniController {
       // a half-started session. Request it (shows the OS dialog) if needed.
       if (permissionStatus.value != plugin.MicPermissionStatus.granted) {
         final status = await _vani.permission.requestPermission();
+        if (_disposed) return;
         permissionStatus.value = status;
         if (status != plugin.MicPermissionStatus.granted) {
           error.value =
@@ -771,6 +793,7 @@ class VaniController {
       String? filePath;
       if (saveToFile.value || willTranscribe) {
         final dir = _recordingsDir ?? await _getRecordingsDir();
+        if (_disposed) return;
         final ts = DateTime.now().millisecondsSinceEpoch;
         filePath = joinPath(dir.path, 'recording_$ts.wav');
         recordingFilePath.value = filePath;
@@ -785,6 +808,7 @@ class VaniController {
       peakHold.value = 0.0;
       var capturedBytes = 0;
       _pcmSub = _vani.audio.pcmStream.listen((chunk) {
+        if (_disposed) return;
         pcmChunksReceived.value++;
         capturedBytes += chunk.pcmData.length;
         recordingSeconds.value = capturedBytes / (selectedSampleRate.value * 2);
@@ -809,6 +833,7 @@ class VaniController {
               sampleRate: selectedSampleRate.value,
             )
             .listen((segment) {
+              if (_disposed) return;
               // Final segments commit a card; non-final ones update the live tail.
               final text = segment.text.trim();
               if (segment.isFinal) {
@@ -830,26 +855,40 @@ class VaniController {
             });
       }
 
-      _session = await _vani.startRecording(
+      final session = await _vani.startRecording(
         sampleRate: selectedSampleRate.value,
         outputFile: filePath,
       );
+      if (_disposed) {
+        try {
+          await session.stop();
+        } catch (_) {}
+        await _pcmSub?.cancel();
+        _pcmSub = null;
+        await _transcriptSub?.cancel();
+        _transcriptSub = null;
+        return;
+      }
+      _session = session;
       isCapturing.value = true;
       isCapturePaused.value = false;
     } catch (e) {
-      error.value = e.toString();
-      recordingFilePath.value = null;
+      if (!_disposed) {
+        error.value = e.toString();
+        recordingFilePath.value = null;
+      }
       await _pcmSub?.cancel();
       _pcmSub = null;
       // Ends the live session too, or VaniSpeech stays "transcribing".
       await _transcriptSub?.cancel();
       _transcriptSub = null;
     } finally {
-      isLoading.value = false;
+      if (!_disposed) isLoading.value = false;
     }
   }
 
   Future<void> stopCapture() async {
+    if (_disposed) return;
     isLoading.value = true;
     // Stop the mic and finalize the WAV FIRST so recording halts immediately
     // and the UI updates right away — never blocked behind the (potentially
@@ -860,11 +899,16 @@ class VaniController {
     try {
       bytesWritten = await _session?.stop() ?? 0;
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
     _session = null;
     await _pcmSub?.cancel();
     _pcmSub = null;
+    if (_disposed) {
+      await _transcriptSub?.cancel();
+      _transcriptSub = null;
+      return;
+    }
     rmsLevel.value = 0.0;
     peakLevel.value = 0.0;
     peakHold.value = 0.0;
@@ -882,6 +926,7 @@ class VaniController {
       );
     } catch (_) {}
     _transcriptSub = null;
+    if (_disposed) return;
 
     // Persist the recording + its transcript sidecar.
     final savedPath = recordingFilePath.value;
@@ -890,8 +935,10 @@ class VaniController {
       if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
         transcriptSourceFile.value = savedPath;
         await _saveTranscriptSidecar(savedPath);
+        if (_disposed) return;
       }
       await refreshRecordings();
+      if (_disposed) return;
       if (bytesWritten == 0 && error.value == null) {
         error.value = 'Recording saved, but no audio data was captured';
       }
@@ -903,6 +950,7 @@ class VaniController {
   /// live VAD from a chunk. All the math runs in the shared C++ processor;
   /// Dart only downsamples for the scope path.
   void _updateVisuals(plugin.PcmChunk chunk) {
+    if (_disposed) return;
     try {
       final levels = _vani.processor.computeLevels(chunk.pcmData);
       rmsLevel.value = levels.rms;
@@ -973,9 +1021,11 @@ class VaniController {
   // --- Replay ---
 
   Future<void> startReplay(String filePath) async {
+    if (_disposed) return;
     // The native startReplay is a no-op while playing: stop first so
     // switching recordings actually switches the audio.
     if (isReplaying.value) await stopReplay();
+    if (_disposed) return;
     isLoading.value = true;
     error.value = null;
     try {
@@ -989,31 +1039,43 @@ class VaniController {
       _buildWaveformData(filePath);
 
       _replaySub = _vani.audio.replayStream.listen((chunk) {
-        replayChunksReceived.value++;
+        if (!_disposed) replayChunksReceived.value++;
       });
 
       await _vani.audio.startReplay(filePath);
+      if (_disposed) {
+        try {
+          await _vani.audio.stopReplay();
+        } catch (_) {}
+        await _replaySub?.cancel();
+        _replaySub = null;
+        return;
+      }
       isReplaying.value = true;
       isReplayPaused.value = false;
       replayFilePath.value = filePath;
     } catch (e) {
-      error.value = e.toString();
-      replayFilePath.value = null;
+      if (!_disposed) {
+        error.value = e.toString();
+        replayFilePath.value = null;
+      }
       await _replaySub?.cancel();
       _replaySub = null;
     } finally {
-      isLoading.value = false;
+      if (!_disposed) isLoading.value = false;
     }
   }
 
   Future<void> stopReplay() async {
+    if (_disposed) return;
     try {
       await _vani.audio.stopReplay();
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
     await _replaySub?.cancel();
     _replaySub = null;
+    if (_disposed) return;
     isReplaying.value = false;
     isReplayPaused.value = false;
     replayFilePath.value = null;
@@ -1029,6 +1091,7 @@ class VaniController {
 
   /// Seeks the active replay to [fraction] (0.0–1.0) of the file.
   Future<void> seekReplayToFraction(double fraction) async {
+    if (_disposed) return;
     final durationMs = replayDurationMs.value;
     if (durationMs <= 0) return;
     final targetMs = (fraction.clamp(0.0, 1.0) * durationMs).round();
@@ -1038,12 +1101,13 @@ class VaniController {
     try {
       await _vani.audio.seekReplay(targetMs);
     } catch (e) {
-      error.value = e.toString();
+      if (!_disposed) error.value = e.toString();
     }
   }
 
   /// Skips forward/backward by [deltaMs] (e.g. ±5000).
   Future<void> skipReplay(int deltaMs) async {
+    if (_disposed) return;
     final durationMs = replayDurationMs.value;
     if (durationMs <= 0) return;
     final target = (replayPositionMs.value + deltaMs).clamp(0, durationMs);
@@ -1053,6 +1117,7 @@ class VaniController {
   /// Whole-file peak envelope + per-bucket speech flags for the replay
   /// waveform, via the streaming C++ file analyzers (no whole-file load).
   void _buildWaveformData(String filePath, {int buckets = 160}) {
+    if (_disposed) return;
     try {
       replayEnvelope.value = _vani.processor
           .computePeaks(filePath, buckets)
@@ -1098,14 +1163,18 @@ class VaniController {
   }
 
   Future<void> deleteRecording(File file) async {
+    if (_disposed) return;
     if (isReplaying.value && replayFilePath.value == file.path) {
       await stopReplay();
+      if (_disposed) return;
     }
     await file.delete();
+    if (_disposed) return;
     // Remove the transcript sidecar too, and clear the workspace if it was
     // showing this recording's transcript.
     final sidecar = File(_sidecarPath(file.path));
     if (sidecar.existsSync()) await sidecar.delete();
+    if (_disposed) return;
     if (transcriptSourceFile.value == file.path) {
       transcriptSourceFile.value = null;
       transcriptSegments.value = const [];
