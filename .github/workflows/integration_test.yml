@@ -1,9 +1,11 @@
 name: Integration Tests
 
 # Two-phase strategy per platform:
+#   0. (macOS job) analyze root + example, verify generated bindings.
 #   1. flutter build --release: the linker confirms all NITRO_EXPORT symbols
 #      survive (a missing symbol fails here, not at runtime).
-#   2. Run the functional suite:
+#   2. Run the functional suite (integration_test/vani_suite.dart, shared by
+#      the flutter_test and Patrol runners):
 #        - Android: Patrol (native permission-dialog automation + full suite).
 #        - iOS/macOS: flutter test integration_test/ (Patrol's macOS/iOS SPM
 #          packaging is not usable yet — patrol 4.7 macOS package is broken
@@ -47,12 +49,14 @@ jobs:
           cache: true
 
       - name: pub get
-        run: flutter pub get
-        working-directory: example
+        run: flutter pub get && (cd example && flutter pub get)
 
+      # Root package + example, and the Nitrogen bindings must match the specs.
       - name: Analyze
-        run: flutter analyze
-        working-directory: example
+        run: flutter analyze && (cd example && flutter analyze)
+
+      - name: Generated bindings up to date
+        run: dart run nitrogen_cli:nitrogen generate --check
 
       # Phase 1: release build — verifies NITRO_EXPORT symbols survive linker
       - name: Build release (macOS)
@@ -234,7 +238,9 @@ jobs:
 
       # Phase 2: functional suite on the miniaudio null backend
       - name: Integration tests (Linux)
-        run: xvfb-run -a flutter test integration_test/desktop_test.dart -d linux --dart-define=CI=true
+        run: |
+          xvfb-run -a flutter test integration_test/desktop_test.dart -d linux --dart-define=CI=true
+          xvfb-run -a flutter test integration_test/app_test.dart -d linux --dart-define=CI=true
         working-directory: example
         env:
           NITRO_VANI_NULL_AUDIO: "1"

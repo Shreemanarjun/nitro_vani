@@ -544,6 +544,11 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
             return
         }
 
+        // Under stateLock: a node detached by teardownReplayLocked() raises an
+        // ObjC exception (abort) on scheduleBuffer/lastRenderTime.
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard currentPlaybackSessionId.value == context.sessionId else { return }
         context.outstanding += 1
         context.framesScheduled += Int64(buffer.frameLength)
         context.player.scheduleBuffer(
@@ -576,6 +581,13 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
     private func finishReplayIfDrained(_ context: ReplayPumpContext) {
         guard context.reachedEnd, context.outstanding <= 0 else { return }
 
+        // Same detached-node hazard as in pumpNextReplayBuffer: a stale
+        // session's completions can arrive after stop/seek tore it down.
+        stateLock.lock()
+        guard currentPlaybackSessionId.value == context.sessionId else {
+            stateLock.unlock()
+            return
+        }
         let playedFrames: Int64
         if let nodeTime = context.player.lastRenderTime,
            let playerTime = context.player.playerTime(forNodeTime: nodeTime) {
@@ -583,6 +595,7 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         } else {
             playedFrames = context.framesScheduled
         }
+        stateLock.unlock()
         context.endWatchTicks += 1
         // 100 ms polls; cap prevents a paused-at-EOF session from spinning
         // forever (stop/seek still tear it down via their own paths).
