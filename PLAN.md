@@ -7,8 +7,8 @@
 
 ## Table of Contents
 
-1. [Plugin Architecture](#1-plugin-architecture)
-2. [Package Structure](#2-package-structure)
+1. [Plugin Architecture](#1-plugin-architecture) (current)
+2. [Package Structure](#2-package-structure) (superseded)
 3. [Shared Types — nitro_vani_types](#3-shared-types--nitro_vani_types)
 4. [Audio Capture — nitro_vani_audio](#4-audio-capture--nitro_vani_audio)
 5. [Core Engine — nitro_vani_core](#5-core-engine--nitro_vani_core)
@@ -25,71 +25,28 @@
 
 ## 1. Plugin Architecture
 
-NitroVani is built as a **monorepo of 4 packages** connected by Nitro's JSI bridge. The key principle is: everything that can be shared across platforms lives in C++.
+> **Status:** the plugin ships as ONE package (`nitro_vani`) with four Nitro
+> modules — the multi-package split described in sections 3–5 below was the
+> original plan and is superseded. Sections 6+ remain the app roadmap.
 
 ```
-┌─────────────────────────────────────────────────────┐
-│                 Flutter App (Dart)                  │
-│         Riverpod · flutter_quill · Hive             │
-└──────────────────┬──────────────────────────────────┘
-                   │  Nitro JSI bridge (~1µs overhead)
-       ┌───────────┴────────────┐
-       │                        │
-┌──────▼──────────┐    ┌────────▼────────────────────┐
-│ nitro_vani_audio│    │      nitro_vani_core         │
-│                 │    │                              │
-│ Android:        │    │  NativeImpl.cpp (shared)     │
-│  AudioRecord.kt │    │  AudioEngine.cpp             │
-│  (~50 lines)    │──→ │  WhisperEngine.cpp           │
-│                 │PCM │  DeterministicCorrector.cpp  │
-│ iOS:            │    │  WordAligner.cpp             │
-│  AVAudioEngine  │    │  AudioPlayer.cpp             │
-│  .swift (~50ln) │    │  MelSpectrogram.cpp          │
-│                 │    │  WavWriter.cpp               │
-└─────────────────┘    └──────────────────────────────┘
-       ↑                          ↑
-       └──── nitro_vani_types ────┘
-              PcmChunk
-              WordToken
-              AudioSegment
-              CaseContext
+lib/src/
+├── vani_permission.native.dart   VaniPermission — mic permission (Kotlin / Swift / C++ desktop)
+├── vani_audio.native.dart        VaniAudio      — capture + WAV replay (Kotlin / Swift / miniaudio C++)
+├── vani_processor.native.dart    VaniProcessor  — PCM/WAV DSP + decode, one shared C++ impl
+├── vani_speech.native.dart       VaniSpeech     — whisper.cpp / reference engine, shared C++
+└── nitro_vani_facade.dart        NitroVani      — ensurePermission, startRecording, transcribeStream
 ```
 
-### Why C++ for the core?
-
-| Concern | Kotlin/Swift | C++ (nitro_vani_core) |
-|---|---|---|
-| Mel spectrogram | ~4 seconds | ~800ms (5× faster) |
-| Pronunciation trie lookup | Platform channel overhead | Sub-microsecond |
-| Model loading | Per-platform code | One `.gguf` loader, both platforms |
-| iOS launch | Full rewrite | Add Swift audio wrapper (~50 lines) |
-| Model swap | Two codebases to update | Replace `.gguf` file |
+Native sources: `android/.../Vani*Impl.kt`, `ios/Classes/Vani*Impl.swift`
+(macOS + SPM symlink to it), `src/HybridVani*.cpp`. See README.md for the API.
 
 ---
 
 ## 2. Package Structure
 
-```
-nitro_vani/                    ← umbrella (app devs import only this)
-├── nitro_vani_types/          ← pure Dart + @HybridStruct/@HybridRecord
-├── nitro_vani_audio/          ← platform audio capture + permissions
-├── nitro_vani_core/           ← C++ audio intelligence pipeline
-└── pubspec.yaml               ← re-exports all three
-```
-
-### Dependency Graph
-
-```
-nitro_vani_types    (no native deps — pure Dart + Nitro annotations)
-       ↑                    ↑
-nitro_vani_audio    nitro_vani_core
-       ↑                    ↑
-            nitro_vani       (umbrella)
-                 ↑
-             your app
-```
-
-**No circular dependencies. Single source of truth for every shared type.**
+Superseded by the single package above (`pubspec.yaml`, `lib/`, `src/`,
+`android/`, `ios/`, `macos/`, `windows/`, `linux/`, `example/`).
 
 ---
 

@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+* `transcribeStream`: a failing `startLiveTranscription` now errors + closes the
+  stream (no leaked `liveSegments` listener); every cancel/done path awaits the
+  same in-flight flush.
+* `RecordingSession.stop()` waits for the PCM stream to go quiet instead of a
+  fixed 20 ms before finalizing the WAV.
+* `VaniSpeech.unloadModel()` throws while a live session runs; whisper's
+  non-speech (empty) segments are dropped everywhere; `transcribePcm` rejects
+  `sampleRate <= 0`.
+* `VaniProcessor`: per-writer locks (no cross-file I/O contention), 32-bit size
+  saturation in `transcodeToWav`/`trimWav`, `wavReadPcm` requires mono.
+* Desktop: immortal audio/speech singletons (detached threads can't outlive
+  them), chunk pools freed, `deviceDisconnected` on unplug.
+* Android: capture effects released on a failed start, >2-channel replay
+  rejected, unsigned WAV chunk sizes (no infinite skip loop), `resumeReplay`
+  serialized with seeks, concurrent permission requests share one prompt.
+* Apple: state flags behind their own locks, observers removed, pools freed,
+  seek pre-rolls the full queue, no AVAudio calls on a torn-down session
+  (fixed an abort on stop after a seek).
+* `startReplay` is WAV-only on every platform (was format-dependent).
+
+### Packaging
+* One Swift source (`ios/Classes`), symlinked into macOS and both SPM targets.
+* CocoaPods links the same `whisper.xcframework` as SPM (device builds and
+  macOS included); `scripts/build_whisper_apple.sh` replaces the iOS-only script.
+* Real podspec / pubspec metadata.
+
+### Tests & CI
+* One shared E2E suite for the flutter_test and Patrol runners, plus
+  regression tests for each fix and an example-app UI test.
+* CI analyzes the root package and checks generated bindings are current.
+
 ## 0.4.0
 
 Transcription module, streaming API, and recorder trust polish.

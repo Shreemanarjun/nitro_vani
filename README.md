@@ -129,7 +129,8 @@ await vani.audio.stopReplay();
 | `permission` / `audio` / `processor` / `speech` | the four module singletons |
 | `Future<MicPermissionStatus> ensurePermission()` | check, and prompt only if undetermined |
 | `Future<RecordingSession> startRecording({int sampleRate = 16000, String? outputFile})` | start capture; pipes `pcmStream` into the C++ WAV writer when `outputFile` is set |
-| `Stream<TranscriptSegment> transcribeStream(Stream<Uint8List> source, {int sampleRate = 16000, String language = 'auto'})` | feed any PCM stream into `VaniSpeech`, yield live segments |
+| `Stream<TranscriptSegment> transcribeStream(Stream<Uint8List> source, {int sampleRate = 16000, String language = 'auto'})` | feed any PCM stream into `VaniSpeech`, yield live segments; cancelling awaits the final flush |
+| `Future<Transcript> transcribeAudioFile(String path, {String language = 'auto', int sampleRate = 16000})` | transcribe WAV / MP3 / FLAC (non-WAV is decoded via `transcodeToWav` first) |
 
 `RecordingSession`: `String? outputFile`, `Future<int> stop()` (awaits device
 shutdown + WAV finalize, returns bytes written), `Future<void> abort()` (discard
@@ -154,7 +155,7 @@ partial file).
 | `Future<void> startCapture(int sampleRate)` / `Future<void> stopCapture()` | async |
 | `void pauseCapture()` / `void resumeCapture()` | sync |
 | `Stream<PcmChunk> get pcmStream` | live 16-bit mono PCM (zero-copy) |
-| `Future<void> startReplay(String filePath)` / `Future<void> stopReplay()` | async |
+| `Future<void> startReplay(String filePath)` / `Future<void> stopReplay()` | async — 16-bit PCM **WAV only** on every platform (use `transcodeToWav` for MP3/FLAC); Android also requires mono/stereo |
 | `void pauseReplay()` / `void resumeReplay()` | sync |
 | `Future<void> seekReplay(int positionMs)` | async (works while paused) |
 | `Future<void> setReplaySpeed(double speed)` | 0.5–2.0, pitch-preserving on mobile |
@@ -162,7 +163,7 @@ partial file).
 | `Stream<PcmChunk> get replayStream` | decoded chunks during playback |
 | `Future<AudioDeviceList> getInputDevices()` / `Future<void> setInputDevice(String id)` | enumerate / select mic (`''` = default) |
 | `void setCaptureProcessing(bool noiseSuppression, bool echoCancellation, bool autoGain)` | best-effort mic DSP |
-| `Stream<AudioSessionEvent> get audioEvents` | interruptions / device / route changes |
+| `Stream<AudioSessionEvent> get audioEvents` | interruptions / device / route changes (Windows/Linux report `deviceDisconnected` on unplug but not `deviceConnected` — miniaudio has no hot-plug event) |
 | `bool get isCapturing` · `bool get isReplaying` · `int get replayPositionMs` | state |
 
 `PcmChunk { Uint8List pcmData; int timestampMs; int sampleRate; }`
@@ -179,7 +180,7 @@ partial file).
 | `Future<int> wavWriterFinalize(int handle)` | flush, patch sizes, fsync, close → bytes |
 | `void wavWriterAbort(int handle)` | close + delete partial file |
 | `WavInfo wavInfo(String path)` | parse header (throws on malformed) |
-| `Uint8List wavReadPcm(String path)` | whole PCM payload (zero-copy) |
+| `Uint8List wavReadPcm(String path)` | whole PCM payload of a **mono** 16-bit WAV (zero-copy; throws otherwise) |
 | `LevelInfo computeLevels(Uint8List pcm)` | RMS + peak, 0.0–1.0 |
 | `Uint8List resamplePcm16(Uint8List pcm, int fromRate, int toRate)` | linear resample |
 | `Float32List computeSpectrum(Uint8List pcm, int fftSize)` | Hann-windowed FFT magnitudes (power-of-two 64–8192) |
@@ -191,6 +192,8 @@ partial file).
 | `Uint8List normalizePcm(Uint8List pcm, double targetPeakDb)` | peak-normalize (e.g. `-1.0`) |
 | `Float32List computePeaks(String path, int buckets)` | streamed file envelope (no full load) |
 | `Uint8List detectSpeechFile(String path, int windowMs, double thresholdDb)` | file variant of `detectSpeech` |
+| `AudioFileInfo getAudioInfo(String path)` | header info for WAV / MP3 / FLAC (native layout) |
+| `Future<int> transcodeToWav(String inPath, String outPath, int sampleRate)` | decode any supported format → 16-bit mono WAV, returns frames |
 
 `WavInfo { int sampleRate, channels, bitsPerSample, dataBytes, durationMs; }`
 `LevelInfo { double rms, peak; }`
@@ -200,7 +203,7 @@ partial file).
 | Member | Description |
 |---|---|
 | `Future<bool> loadModel(String modelPath)` | load the model (whisper GGML/GGUF; reference engine validates the file) |
-| `bool get isModelLoaded` · `void unloadModel()` | lifecycle |
+| `bool get isModelLoaded` · `void unloadModel()` | lifecycle (`unloadModel` throws while a live session runs) |
 | `Future<Transcript> transcribeFile(String path, String language)` | one-shot from a WAV |
 | `Future<Transcript> transcribePcm(Uint8List pcm, int sampleRate, String language)` | one-shot from a buffer |
 | `void startLiveTranscription(int sampleRate, String language)` | begin a live session |
@@ -209,7 +212,9 @@ partial file).
 | `bool get isTranscribing` | state |
 | `Stream<TranscriptSegment> get liveSegments` | partials (non-final) + finals |
 
-`TranscriptSegment { String text; int startMs, endMs; double confidence; bool isFinal; }`
+`TranscriptSegment { String text; int startMs, endMs; double confidence; bool isFinal; int inferenceMs; }`
+(`inferenceMs` = engine time spent on the segment; whisper drops non-speech, so
+segments never carry empty text)
 `Transcript { String fullText; List<TranscriptSegment> segments; int durationMs; }`
 
 Transcription methods throw until a model is loaded. `language` is an ISO code
@@ -229,9 +234,10 @@ Dart API is identical either way.
 
 | Platform | How whisper links | Status |
 |---|---|---|
-| **iOS** | SPM `binaryTarget` → vendored `ios/nitro_vani/whisper.xcframework` (device + sim); `VaniSpeechCpp` defines `VANI_WHISPER`. Build with `scripts/build_whisper_ios_sim.sh`. | ✅ verified on the simulator |
+| **iOS** | Vendored `ios/nitro_vani/whisper.xcframework` (device + sim), linked by SPM (`binaryTarget`) and CocoaPods (`vendored_frameworks`). Rebuild with `scripts/build_whisper_apple.sh ios`. | ✅ verified on the simulator |
 | **Android** | NDK CMake `-DVANI_WITH_WHISPER=ON` via `-Pvani.whisper=true` (set in `example/android/gradle.properties`). | ✅ verified on the emulator |
-| **macOS / Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
+| **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (arm64), same SPM/CocoaPods wiring. Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
+| **Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
 
 Enable, once: `scripts/fetch_whisper.sh` (vendor sources), then the per-platform
 step above, then load a model (any whisper GGML/GGUF, e.g. `ggml-tiny.en-q5_1.bin`
@@ -275,19 +281,25 @@ nitrogen link       # re-wire platform builds only
 ```
 
 Hand-written native code: `android/src/main/kotlin/.../Vani*Impl.kt`,
-`ios/Classes/` + `macos/Classes/` (+ SPM `ios|macos/nitro_vani/Sources/`),
-`src/HybridVani*.cpp` (shared C++), `src/third_party/miniaudio.h` (vendored).
+`ios/Classes/Vani*Impl.swift` (the single Apple source — `macos/Classes/` and
+both SPM `Sources/NitroVani/` dirs symlink to it), `src/HybridVani*.cpp`
+(shared C++), `src/third_party/miniaudio.h` (vendored).
 
 ## Testing
+
+One end-to-end suite, `example/integration_test/vani_suite.dart`, runs under
+both runners against the real native plugin; `integration_test/app_test.dart`
+drives the example UI. Whisper tests run when `MODEL_PATH`/`SPEECH_PATH` are
+passed via `--dart-define` (or `ggml-tiny.en-q5_1.bin` + `speech16k.wav` sit in
+the app support dir) and skip otherwise.
 
 ```sh
 # Android / iOS (Patrol — native permission-dialog automation)
 cd example && patrol test -t patrol_test/nitro_vani_patrol_test.dart
 
 # macOS / Windows / Linux (and iOS simulator)
-cd example && flutter test integration_test/desktop_test.dart -d macos
+cd example && flutter test integration_test/desktop_test.dart integration_test/app_test.dart -d macos
 ```
 
-Green on Android (whisper), iOS simulator (whisper), and macOS (reference
-engine). Real transcription is verified by tests that transcribe generated
+Green on Android (whisper), iOS simulator (whisper), and macOS (whisper). Real transcription is verified by tests that transcribe generated
 speech and assert the recognized words.
