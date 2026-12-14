@@ -240,9 +240,11 @@ class _DesktopLayout extends StatelessWidget {
                                 Expanded(
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 4),
-                                    child:
-                                        MarkdownTranscriptWorkspace(ctrl: ctrl),
+                                      horizontal: 4,
+                                    ),
+                                    child: MarkdownTranscriptWorkspace(
+                                      ctrl: ctrl,
+                                    ),
                                   ),
                                 ),
                                 if (threeColumn)
@@ -269,7 +271,10 @@ class _DesktopLayout extends StatelessWidget {
             ],
           ),
         ),
-        Container(width: 1, color: scheme.outlineVariant.withValues(alpha: 0.4)),
+        Container(
+          width: 1,
+          color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
       ],
     );
   }
@@ -299,21 +304,6 @@ class _Sidebar extends StatelessWidget {
             child: Icon(Icons.graphic_eq, color: scheme.onPrimary),
           ),
           const SizedBox(height: 24),
-          const _RailIcon(
-            icon: Icons.mic_none,
-            selected: true,
-            tooltip: 'Capture',
-          ),
-          const _RailIcon(
-            icon: Icons.article_outlined,
-            selected: false,
-            tooltip: 'Transcript',
-          ),
-          const _RailIcon(
-            icon: Icons.library_music_outlined,
-            selected: false,
-            tooltip: 'Recordings',
-          ),
           const Spacer(),
           Watch((context) {
             final active = ctrl.isCapturing.value;
@@ -333,39 +323,6 @@ class _Sidebar extends StatelessWidget {
             );
           }),
         ],
-      ),
-    );
-  }
-}
-
-class _RailIcon extends StatelessWidget {
-  const _RailIcon({
-    required this.icon,
-    required this.selected,
-    required this.tooltip,
-  });
-
-  final IconData icon;
-  final bool selected;
-  final String tooltip;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: tooltip,
-      child: Container(
-        width: 44,
-        height: 44,
-        margin: const EdgeInsets.only(bottom: 8),
-        decoration: BoxDecoration(
-          color: selected ? scheme.primaryContainer : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(
-          icon,
-          color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-        ),
       ),
     );
   }
@@ -399,11 +356,11 @@ class _TopBar extends StatelessWidget {
           Expanded(
             child: Watch((context) {
               final recording = ctrl.isCapturing.value;
-              final paused = ctrl.isCapturepaused.value;
+              final paused = ctrl.isCapturePaused.value;
               final title = recording
                   ? paused
-                      ? 'Recording paused'
-                      : 'Recording session'
+                        ? 'Recording paused'
+                        : 'Recording session'
                   : 'NitroVani Studio';
               final subtitle = ctrl.modelLoaded.value
                   ? '${ctrl.modelKind.value} ready'
@@ -415,8 +372,8 @@ class _TopBar extends StatelessWidget {
                   Text(
                     title,
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -459,13 +416,13 @@ class _TopBarChip extends StatelessWidget {
       final label = recording
           ? 'Live'
           : replaying
-              ? 'Playback'
-              : 'Ready';
+          ? 'Playback'
+          : 'Ready';
       final color = recording
           ? context.vani.statusCritical
           : replaying
-              ? context.vani.statusGood
-              : scheme.onSurfaceVariant;
+          ? context.vani.statusGood
+          : scheme.onSurfaceVariant;
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(

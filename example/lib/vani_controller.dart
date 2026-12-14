@@ -11,6 +11,18 @@ import 'package:signals_flutter/signals_flutter.dart';
 
 import 'model_catalog.dart';
 
+/// Last path segment for both `/` and Windows `\\` separators.
+String fileName(String path) => path.split(RegExp(r'[/\\]')).last;
+
+/// A saved recording with its file facts, read once per refresh (never in a
+/// widget's build).
+typedef Recording = ({
+  File file,
+  int bytes,
+  DateTime modified,
+  bool hasTranscript,
+});
+
 class VaniController {
   VaniController() {
     _init();
@@ -25,7 +37,7 @@ class VaniController {
 
   // --- Capture ---
   final isCapturing = signal(false);
-  final isCapturepaused = signal(false);
+  final isCapturePaused = signal(false);
   final saveToFile = signal(false);
   final recordingFilePath = signal<String?>(null);
   final pcmChunksReceived = signal(0);
@@ -120,7 +132,7 @@ class VaniController {
   final isReplayPaused = signal(false);
   final replayFilePath = signal<String?>(null);
   final replayChunksReceived = signal(0);
-  final recordings = signal<List<File>>([]);
+  final recordings = signal<List<Recording>>([]);
 
   /// Whole-file peak envelope (0.0–1.0 per bucket) for the replay waveform.
   final replayEnvelope = signal<List<double>>(const []);
@@ -198,9 +210,10 @@ class VaniController {
     // Auto-pause on interruptions/unplugs — what users expect from a
     // real recorder instead of capturing through a phone call.
     _eventsSub = _vani.audio.audioEvents.listen((event) {
-      final disruptive = event == plugin.AudioSessionEvent.interruptionBegan ||
+      final disruptive =
+          event == plugin.AudioSessionEvent.interruptionBegan ||
           event == plugin.AudioSessionEvent.deviceDisconnected;
-      if (disruptive && isCapturing.value && !isCapturepaused.value) {
+      if (disruptive && isCapturing.value && !isCapturePaused.value) {
         pauseCapture();
         error.value = 'Recording paused — audio session was interrupted';
       }
@@ -273,7 +286,8 @@ class VaniController {
     try {
       final pref = await _modelPrefFile();
       if (pref.existsSync()) {
-        final data = jsonDecode(await pref.readAsString()) as Map<String, dynamic>;
+        final data =
+            jsonDecode(await pref.readAsString()) as Map<String, dynamic>;
         final activeId = data['activeId'] as String?;
         final customPath = data['customPath'] as String?;
         if (activeId == 'custom' &&
@@ -318,9 +332,14 @@ class VaniController {
         modelDownloadProgress.value = 0;
         final client = HttpClient();
         try {
-          final response = await (await client.getUrl(Uri.parse(m.url))).close();
+          final response = await (await client.getUrl(
+            Uri.parse(m.url),
+          )).close();
           final total = response.contentLength;
-          final sink = file.openWrite();
+          // Download beside the target and rename on completion, so an
+          // interrupted download never looks like an installed model.
+          final part = File('${file.path}.part');
+          final sink = part.openWrite();
           var received = 0;
           await for (final chunk in response) {
             received += chunk.length;
@@ -328,6 +347,11 @@ class VaniController {
             if (total > 0) modelDownloadProgress.value = received / total;
           }
           await sink.close();
+          if (total > 0 && received != total) {
+            await part.delete();
+            throw HttpException('incomplete download ($received/$total bytes)');
+          }
+          await part.rename(file.path);
         } finally {
           client.close();
           modelDownloadProgress.value = null;
@@ -352,7 +376,7 @@ class VaniController {
     error.value = null;
     try {
       modelLoaded.value = await _vani.speech.loadModel(path);
-      modelKind.value = 'Custom · ${path.split(Platform.pathSeparator).last}';
+      modelKind.value = 'Custom · ${fileName(path)}';
       activeModelId.value = 'custom';
       customModelPath.value = path;
       await _saveModelPref();
@@ -430,9 +454,6 @@ class VaniController {
       : '$wavPath.json';
 
   /// True if [wavPath] has a stored transcript sidecar.
-  bool hasStoredTranscript(String wavPath) =>
-      File(_sidecarPath(wavPath)).existsSync();
-
   /// Writes the current transcript (segments with timing, confidence, and
   /// per-segment engine latency) plus session metadata next to [wavPath].
   Future<void> _saveTranscriptSidecar(String wavPath) async {
@@ -487,7 +508,8 @@ class VaniController {
       return false;
     }
     try {
-      final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final data =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       final raw = (data['segments'] as List?) ?? const [];
       final segs = <plugin.TranscriptSegment>[
         for (final e in raw)
@@ -570,13 +592,19 @@ class VaniController {
   Future<void> refreshRecordings() async {
     final dir = _recordingsDir;
     if (dir == null) return;
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where((f) => f.path.endsWith('.wav'))
-        .toList()
-      ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-    recordings.value = files;
+    final list = <Recording>[];
+    await for (final e in dir.list()) {
+      if (e is! File || !e.path.endsWith('.wav')) continue;
+      final stat = await e.stat();
+      list.add((
+        file: e,
+        bytes: stat.size,
+        modified: stat.modified,
+        hasTranscript: await File(_sidecarPath(e.path)).exists(),
+      ));
+    }
+    list.sort((a, b) => b.modified.compareTo(a.modified));
+    recordings.value = list;
   }
 
   // --- Permission ---
@@ -608,6 +636,7 @@ class VaniController {
   // --- Capture ---
 
   Future<void> startCapture() async {
+    if (isCapturing.value || isLoading.value) return; // double-tap guard
     isLoading.value = true;
     error.value = null;
     try {
@@ -620,9 +649,9 @@ class VaniController {
         if (status != plugin.MicPermissionStatus.granted) {
           error.value =
               status == plugin.MicPermissionStatus.deniedForever ||
-                      status == plugin.MicPermissionStatus.restricted
-                  ? 'Microphone access is blocked — enable it in Settings.'
-                  : 'Microphone permission is required to record.';
+                  status == plugin.MicPermissionStatus.restricted
+              ? 'Microphone access is blocked — enable it in Settings.'
+              : 'Microphone permission is required to record.';
           return; // the finally below resets isLoading
         }
       }
@@ -651,8 +680,7 @@ class VaniController {
       _pcmSub = _vani.audio.pcmStream.listen((chunk) {
         pcmChunksReceived.value++;
         capturedBytes += chunk.pcmData.length;
-        recordingSeconds.value =
-            capturedBytes / (selectedSampleRate.value * 2);
+        recordingSeconds.value = capturedBytes / (selectedSampleRate.value * 2);
         _updateVisuals(chunk);
       });
 
@@ -674,23 +702,25 @@ class VaniController {
               sampleRate: selectedSampleRate.value,
             )
             .listen((segment) {
-          // Final segments commit a card; non-final ones update the live tail.
-          final text = segment.text.trim();
-          if (segment.isFinal) {
-            if (text.isEmpty) {
-              partialSegment.value = null;
-              return;
-            }
-            _liveSegments.add(segment);
-            transcriptSegments.value = List.unmodifiable(_liveSegments);
-            partialSegment.value = null;
-            totalInferenceMs.value += segment.inferenceMs;
-            liveTranscript.value =
-                _liveSegments.map((s) => s.text.trim()).join(' ').trim();
-          } else {
-            partialSegment.value = text.isEmpty ? null : segment;
-          }
-        });
+              // Final segments commit a card; non-final ones update the live tail.
+              final text = segment.text.trim();
+              if (segment.isFinal) {
+                if (text.isEmpty) {
+                  partialSegment.value = null;
+                  return;
+                }
+                _liveSegments.add(segment);
+                transcriptSegments.value = List.unmodifiable(_liveSegments);
+                partialSegment.value = null;
+                totalInferenceMs.value += segment.inferenceMs;
+                liveTranscript.value = _liveSegments
+                    .map((s) => s.text.trim())
+                    .join(' ')
+                    .trim();
+              } else {
+                partialSegment.value = text.isEmpty ? null : segment;
+              }
+            });
       }
 
       _session = await _vani.startRecording(
@@ -698,12 +728,15 @@ class VaniController {
         outputFile: filePath,
       );
       isCapturing.value = true;
-      isCapturepaused.value = false;
+      isCapturePaused.value = false;
     } catch (e) {
       error.value = e.toString();
       recordingFilePath.value = null;
       await _pcmSub?.cancel();
       _pcmSub = null;
+      // Ends the live session too, or VaniSpeech stays "transcribing".
+      await _transcriptSub?.cancel();
+      _transcriptSub = null;
     } finally {
       isLoading.value = false;
     }
@@ -715,7 +748,7 @@ class VaniController {
     // and the UI updates right away — never blocked behind the (potentially
     // slow) transcription flush, which used to run before this.
     isCapturing.value = false;
-    isCapturepaused.value = false;
+    isCapturePaused.value = false;
     var bytesWritten = 0;
     try {
       bytesWritten = await _session?.stop() ?? 0;
@@ -732,20 +765,16 @@ class VaniController {
     spectrumBins.value = const [];
     isSpeechActive.value = false;
 
-    // Tear down live transcription (flushes the final segment). Bounded so a
-    // slow engine (e.g. whisper on an emulator) can never wedge Stop.
+    // Tear down live transcription: cancel awaits the native flush of the
+    // final segment. Bounded so a slow engine (e.g. whisper on an emulator)
+    // can never wedge Stop.
     try {
-      await _transcriptSub
-          ?.cancel()
-          .timeout(const Duration(seconds: 5), onTimeout: () {});
+      await _transcriptSub?.cancel().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {},
+      );
     } catch (_) {}
     _transcriptSub = null;
-    // Let the native flush settle (bounded) so the sidecar has the full
-    // transcript, without hanging Stop if it doesn't.
-    final sw = Stopwatch()..start();
-    while (_vani.speech.isTranscribing && sw.elapsedMilliseconds < 5000) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
 
     // Persist the recording + its transcript sidecar.
     final savedPath = recordingFilePath.value;
@@ -775,21 +804,20 @@ class VaniController {
       peakHold.value = math.max(levels.peak, peakHold.value * 0.95);
 
       // Energy VAD for the live UI (same threshold as detectSpeech).
-      final rmsDb =
-          levels.rms <= 0.0001 ? -80.0 : 20 * math.log(levels.rms) / math.ln10;
+      final rmsDb = levels.rms <= 0.0001
+          ? -80.0
+          : 20 * math.log(levels.rms) / math.ln10;
       final speech = rmsDb > vadThresholdDb;
       isSpeechActive.value = speech;
       if (speech && chunk.sampleRate > 0) {
-        speechSeconds.value +=
-            chunk.pcmData.length / (2 * chunk.sampleRate);
+        speechSeconds.value += chunk.pcmData.length / (2 * chunk.sampleRate);
       }
 
       const maxBars = 200;
       final history = [...levelHistory.value, levels.rms];
       final flags = [...speechHistory.value, speech];
       final overflow = history.length - maxBars;
-      levelHistory.value =
-          overflow > 0 ? history.sublist(overflow) : history;
+      levelHistory.value = overflow > 0 ? history.sublist(overflow) : history;
       speechHistory.value = overflow > 0 ? flags.sublist(overflow) : flags;
 
       scopeSamples.value = _downsample(chunk.pcmData, 128);
@@ -827,12 +855,12 @@ class VaniController {
 
   void pauseCapture() {
     _vani.audio.pauseCapture();
-    isCapturepaused.value = true;
+    isCapturePaused.value = true;
   }
 
   void resumeCapture() {
     _vani.audio.resumeCapture();
-    isCapturepaused.value = false;
+    isCapturePaused.value = false;
   }
 
   // --- Replay ---
@@ -848,7 +876,7 @@ class VaniController {
       replayDurationMs.value = info.durationMs;
       replaySampleRate.value = info.sampleRate;
       replayFileBytes.value = File(filePath).lengthSync();
-      _buildWaveformData(filePath, info.sampleRate);
+      _buildWaveformData(filePath);
 
       _replaySub = _vani.audio.replayStream.listen((chunk) {
         replayChunksReceived.value++;
@@ -858,8 +886,6 @@ class VaniController {
       isReplaying.value = true;
       isReplayPaused.value = false;
       replayFilePath.value = filePath;
-      error.value =
-          'Playing ${filePath.split('/').last} — ${info.durationMs} ms @ ${info.sampleRate} Hz';
     } catch (e) {
       error.value = e.toString();
       replayFilePath.value = null;
@@ -910,23 +936,24 @@ class VaniController {
   Future<void> skipReplay(int deltaMs) async {
     final durationMs = replayDurationMs.value;
     if (durationMs <= 0) return;
-    final target =
-        (replayPositionMs.value + deltaMs).clamp(0, durationMs);
+    final target = (replayPositionMs.value + deltaMs).clamp(0, durationMs);
     await seekReplayToFraction(target / durationMs);
   }
 
   /// Whole-file peak envelope + per-bucket speech flags for the replay
-  /// waveform, via the shared C++ WAV reader and energy VAD.
-  void _buildWaveformData(String filePath, int sampleRate,
-      {int buckets = 160}) {
+  /// waveform, via the streaming C++ file analyzers (no whole-file load).
+  void _buildWaveformData(String filePath, {int buckets = 160}) {
     try {
-      final pcm = _vani.processor.wavReadPcm(filePath);
-      replayEnvelope.value =
-          _downsample(pcm, buckets).map((v) => v.abs()).toList();
+      replayEnvelope.value = _vani.processor
+          .computePeaks(filePath, buckets)
+          .toList();
 
       // 20 ms-window VAD, then majority-vote each envelope bucket.
-      final flags = _vani.processor
-          .detectSpeech(pcm, sampleRate, 20, vadThresholdDb);
+      final flags = _vani.processor.detectSpeechFile(
+        filePath,
+        20,
+        vadThresholdDb,
+      );
       if (flags.isEmpty) {
         replaySpeechFlags.value = const [];
         replaySpeechFraction.value = 0.0;
@@ -991,7 +1018,7 @@ class VaniController {
     _transcriptSub?.cancel();
     permissionStatus.dispose();
     isCapturing.dispose();
-    isCapturepaused.dispose();
+    isCapturePaused.dispose();
     saveToFile.dispose();
     recordingFilePath.dispose();
     pcmChunksReceived.dispose();
@@ -1028,6 +1055,10 @@ class VaniController {
     liveTranscript.dispose();
     transcriptSourceFile.dispose();
     transcribeWhileRecording.dispose();
+    transcriptSegments.dispose();
+    partialSegment.dispose();
+    totalInferenceMs.dispose();
+    playingChunkStart.dispose();
     replaySpeed.dispose();
     inputDevices.dispose();
     selectedInputDevice.dispose();

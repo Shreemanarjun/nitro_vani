@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:signals_flutter/signals_flutter.dart';
@@ -56,9 +55,7 @@ class RecordingsCard extends StatelessWidget {
                     vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHigh,
+                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Column(
@@ -74,7 +71,7 @@ class RecordingsCard extends StatelessWidget {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              replayPath.split('/').last,
+                              fileName(replayPath),
                               style: TextStyle(
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
@@ -97,17 +94,16 @@ class RecordingsCard extends StatelessWidget {
                       // hearing right now") in plain text.
                       Watch((context) {
                         final rate = ctrl.replaySampleRate.value;
-                        final kb =
-                            (ctrl.replayFileBytes.value / 1024).round();
+                        final kb = (ctrl.replayFileBytes.value / 1024).round();
                         final flags = ctrl.replaySpeechFlags.value;
                         final progress = ctrl.replayProgress.value;
                         String segment = '';
                         if (flags.isNotEmpty) {
-                          final idx = (progress * flags.length)
-                              .floor()
-                              .clamp(0, flags.length - 1);
-                          segment =
-                              flags[idx] ? 'Speech segment' : 'Silence';
+                          final idx = (progress * flags.length).floor().clamp(
+                            0,
+                            flags.length - 1,
+                          );
+                          segment = flags[idx] ? 'Speech segment' : 'Silence';
                         }
                         final tokens = context.vani;
                         final status = isPaused
@@ -116,8 +112,8 @@ class RecordingsCard extends StatelessWidget {
                         final statusColor = isPaused
                             ? tokens.statusWarning
                             : (segment == 'Silence'
-                                ? tokens.silence
-                                : tokens.statusGood);
+                                  ? tokens.silence
+                                  : tokens.statusGood);
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -209,9 +205,7 @@ class RecordingsCard extends StatelessWidget {
                                 '${ctrl.replaySpeed.value}×',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w700,
-                                  fontFeatures: [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                                  fontFeatures: [FontFeature.tabularFigures()],
                                 ),
                               ),
                             ),
@@ -257,7 +251,7 @@ class RecordingsCard extends StatelessWidget {
               const SizedBox(height: 8),
 
               if (files.isEmpty)
-                 Padding(
+                Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(
                     'No recordings yet. Enable "Save file" and capture audio.',
@@ -266,15 +260,14 @@ class RecordingsCard extends StatelessWidget {
                 )
               else
                 ...files.map(
-                  (file) => _RecordingTile(
-                    file: file,
+                  (rec) => _RecordingTile(
+                    recording: rec,
                     isCurrentlyReplaying:
-                        replayPath == file.path && isReplaying,
-                    hasTranscript: ctrl.hasStoredTranscript(file.path),
+                        replayPath == rec.file.path && isReplaying,
                     // Loads this recording's stored transcript into the
                     // workspace, then plays it.
-                    onPlay: () => ctrl.openRecording(file.path),
-                    onDelete: () => ctrl.deleteRecording(file),
+                    onPlay: () => ctrl.openRecording(rec.file.path),
+                    onDelete: () => ctrl.deleteRecording(rec.file),
                   ),
                 ),
             ],
@@ -287,25 +280,22 @@ class RecordingsCard extends StatelessWidget {
 
 class _RecordingTile extends StatelessWidget {
   const _RecordingTile({
-    required this.file,
+    required this.recording,
     required this.isCurrentlyReplaying,
-    required this.hasTranscript,
     required this.onPlay,
     required this.onDelete,
   });
 
-  final File file;
+  final Recording recording;
   final bool isCurrentlyReplaying;
-  final bool hasTranscript;
   final VoidCallback onPlay;
   final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final name = file.path.split('/').last;
-    final stat = file.statSync();
-    final sizeKb = (stat.size / 1024).toStringAsFixed(1);
-    final modified = stat.modified.toLocal();
+    final name = fileName(recording.file.path);
+    final sizeKb = (recording.bytes / 1024).toStringAsFixed(1);
+    final modified = recording.modified.toLocal();
     final timeLabel =
         '${modified.hour.toString().padLeft(2, '0')}:${modified.minute.toString().padLeft(2, '0')}:${modified.second.toString().padLeft(2, '0')}';
 
@@ -321,12 +311,15 @@ class _RecordingTile extends StatelessWidget {
       title: Row(
         children: [
           Flexible(child: Text(name, style: const TextStyle(fontSize: 13))),
-          if (hasTranscript) ...[
+          if (recording.hasTranscript) ...[
             const SizedBox(width: 6),
             Tooltip(
               message: 'Has transcript — play to view it',
-              child: Icon(Icons.subtitles,
-                  size: 14, color: context.vani.dataPrimary),
+              child: Icon(
+                Icons.subtitles,
+                size: 14,
+                color: context.vani.dataPrimary,
+              ),
             ),
           ],
         ],

@@ -86,14 +86,14 @@ class _BarsPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
 
     // Right-align so the newest bar hugs the right edge.
-    var x = size.width -
+    var x =
+        size.width -
         _barWidth / 2 -
         (visible.length - 1) * (_barWidth + _barGap);
     for (var i = 0; i < visible.length; i++) {
       final magnitude =
           (visible[i].clamp(0.0, 1.0)) * (size.height / 2 - 2) + 1.5;
-      final paint =
-          (flags == null || flags[i]) ? speechPaint : silencePaint;
+      final paint = (flags == null || flags[i]) ? speechPaint : silencePaint;
       canvas.drawLine(
         Offset(x, midY - magnitude),
         Offset(x, midY + magnitude),
@@ -164,8 +164,7 @@ class _SpectrumPainter extends CustomPainter {
     final bandWidth = size.width / bands;
     for (var b = 0; b < bands; b++) {
       // Log-spaced band edges over the bin range.
-      final start =
-          (math.pow(bins.length.toDouble(), b / bands) - 1).floor();
+      final start = (math.pow(bins.length.toDouble(), b / bands) - 1).floor();
       final end = math.max(
         (math.pow(bins.length.toDouble(), (b + 1) / bands)).ceil(),
         start + 1,
@@ -311,8 +310,9 @@ class ReplayWaveformView extends StatelessWidget {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: onSeek == null ? null : (d) => seekAt(d.localPosition.dx),
-          onHorizontalDragUpdate:
-              onSeek == null ? null : (d) => seekAt(d.localPosition.dx),
+          onHorizontalDragUpdate: onSeek == null
+              ? null
+              : (d) => seekAt(d.localPosition.dx),
           child: SizedBox(
             height: height,
             width: double.infinity,
@@ -362,10 +362,9 @@ class _EnvelopePainter extends CustomPainter {
     final midY = size.height / 2;
     final barWidth = math.max(size.width / envelope.length - 1, 1.0);
     final playedUntil = progress * envelope.length;
-    final flags =
-        speechFlags != null && speechFlags!.length == envelope.length
-            ? speechFlags!
-            : null;
+    final flags = speechFlags != null && speechFlags!.length == envelope.length
+        ? speechFlags!
+        : null;
 
     for (var i = 0; i < envelope.length; i++) {
       final played = i < playedUntil;
@@ -420,16 +419,15 @@ class DbMeter extends StatelessWidget {
   final double peak;
   final double peakHold;
 
-  static double _toDb(double v) => v <= 0.0001 ? -80 : 20 * math.log(v) / math.ln10;
+  static double _toDb(double v) =>
+      v <= 0.0001 ? -80 : 20 * math.log(v) / math.ln10;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tokens = context.vani;
     final rmsDb = _toDb(rms);
-    final label = rmsDb <= -79
-        ? '-∞ dB'
-        : '${rmsDb.toStringAsFixed(1)} dB';
+    final label = rmsDb <= -79 ? '-∞ dB' : '${rmsDb.toStringAsFixed(1)} dB';
 
     final (verdict, verdictColor) = switch ((peak, rmsDb)) {
       (>= 0.98, _) => ('Clipping!', tokens.statusCritical),
@@ -460,8 +458,10 @@ class DbMeter extends StatelessWidget {
           children: [
             Text(
               'RMS $label  ·  Peak ${(peak * 100).toStringAsFixed(0)}%',
-              style:
-                  TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).hintColor,
+              ),
             ),
             const Spacer(),
             Text(
@@ -502,10 +502,10 @@ class SpeechRatioBar extends StatelessWidget {
     final silenceColor = tokens.silence.withValues(alpha: 0.45);
 
     Widget swatch(Color color) => Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        );
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -536,14 +536,20 @@ class SpeechRatioBar extends StatelessWidget {
             const SizedBox(width: 4),
             Text(
               speechLabel,
-              style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).hintColor,
+              ),
             ),
             const SizedBox(width: 12),
             swatch(silenceColor),
             const SizedBox(width: 4),
             Text(
               silenceLabel,
-              style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor),
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).hintColor,
+              ),
             ),
           ],
         ),

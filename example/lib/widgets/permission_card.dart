@@ -22,10 +22,7 @@ class PermissionCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SectionHeader(
-              icon: Icons.mic_none,
-              title: 'Microphone Permission',
-            ),
+            SectionHeader(icon: Icons.mic_none, title: 'Microphone Permission'),
             const SizedBox(height: 12),
             Watch(
               (context) =>
@@ -53,7 +50,8 @@ class PermissionCard extends StatelessWidget {
             ),
             Watch((context) {
               final status = ctrl.permissionStatus.value;
-              final blocked = status == plugin.MicPermissionStatus.deniedForever ||
+              final blocked =
+                  status == plugin.MicPermissionStatus.deniedForever ||
                   status == plugin.MicPermissionStatus.restricted ||
                   status == plugin.MicPermissionStatus.denied;
               if (!blocked) return const SizedBox.shrink();
@@ -71,7 +69,7 @@ class PermissionCard extends StatelessWidget {
             }),
             // macOS help text
             const SizedBox(height: 12),
-            const _MacOSPermissionHelp(),
+            const _PermissionHelp(),
           ],
         ),
       ),
@@ -130,13 +128,38 @@ class _PermissionBadge extends StatelessWidget {
   }
 }
 
-// Platform-specific permission help widget
-class _MacOSPermissionHelp extends StatelessWidget {
-  const _MacOSPermissionHelp();
+/// Where to re-enable a denied microphone on the running platform.
+class _PermissionHelp extends StatelessWidget {
+  const _PermissionHelp();
+
+  static const _help = {
+    TargetPlatform.macOS: (
+      'macOS',
+      'System Settings > Privacy & Security > Microphone > enable the app',
+    ),
+    TargetPlatform.iOS: (
+      'iOS',
+      'Settings > Privacy & Security > Microphone > enable the app',
+    ),
+    TargetPlatform.android: (
+      'Android',
+      'Settings > Apps > this app > Permissions > Microphone > Allow',
+    ),
+    TargetPlatform.windows: (
+      'Windows',
+      'Settings > Privacy & security > Microphone > allow desktop apps',
+    ),
+    TargetPlatform.linux: (
+      'Linux',
+      'Check the input device in your sound settings (PulseAudio/PipeWire); '
+          'sandboxed apps also need the audio portal permission',
+    ),
+  };
 
   @override
   Widget build(BuildContext context) {
-    final isMacOS = Theme.of(context).platform == TargetPlatform.macOS;
+    final (title, path) =
+        _help[Theme.of(context).platform] ?? _help[TargetPlatform.linux]!;
     final scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(12),
@@ -152,7 +175,7 @@ class _MacOSPermissionHelp extends StatelessWidget {
               Icon(Icons.info_outline, color: scheme.primary, size: 18),
               const SizedBox(width: 8),
               Text(
-                isMacOS ? 'macOS' : 'iOS',
+                title,
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: scheme.onSurface,
@@ -162,15 +185,8 @@ class _MacOSPermissionHelp extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           SelectableText(
-            isMacOS
-                ? 'If microphone access is denied, enable it in:\n'
-                      'System Settings > Privacy & Security > Microphone > Enable app'
-                : 'If microphone access is denied, enable it in:\n'
-                      'Settings > Privacy & Security > Microphone > Enable app',
-            style: TextStyle(
-              fontSize: 12,
-              color: scheme.onSurfaceVariant,
-            ),
+            'If microphone access is denied, enable it in:\n$path',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
       ),

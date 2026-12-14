@@ -586,16 +586,18 @@ private:
 
 // Immortal: detached async/watcher threads capture `this`, so the singleton
 // must outlive static destruction at process exit.
-VaniAudioDesktopImpl& g_audioImpl = *new VaniAudioDesktopImpl();
+// Constructed inside the registrar below, never as a namespace-scope
+// reference: __attribute__((constructor)) can run before dynamic initializers,
+// which registered a null impl (NotInitialized on Android).
 
 } // namespace
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #if defined(_MSC_VER)
-static int _vani_audio_autoregister = (vani_audio_register_impl(&g_audioImpl), 0);
+static int _vani_audio_autoregister = (vani_audio_register_impl(new VaniAudioDesktopImpl()), 0);
 #else
 __attribute__((constructor)) static void _vani_audio_autoregister() {
-    vani_audio_register_impl(&g_audioImpl);
+    vani_audio_register_impl(new VaniAudioDesktopImpl());
 }
 #endif
 #endif

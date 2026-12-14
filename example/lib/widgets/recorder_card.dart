@@ -80,8 +80,10 @@ class RecorderCard extends StatelessWidget {
                             child: LinearProgressIndicator(value: downloading),
                           ),
                           const SizedBox(width: 8),
-                          Text('${(downloading * 100).round()}%',
-                              style: const TextStyle(fontSize: 11)),
+                          Text(
+                            '${(downloading * 100).round()}%',
+                            style: const TextStyle(fontSize: 11),
+                          ),
                         ],
                       ),
                     )
@@ -106,7 +108,7 @@ class RecorderCard extends StatelessWidget {
             const SizedBox(height: 8),
             Watch((context) {
               final capturing = ctrl.isCapturing.value;
-              final paused = ctrl.isCapturepaused.value;
+              final paused = ctrl.isCapturePaused.value;
               final saveFile = ctrl.saveToFile.value;
               final filePath = ctrl.recordingFilePath.value;
               final chunks = ctrl.pcmChunksReceived.value;
@@ -306,8 +308,10 @@ class RecorderCard extends StatelessWidget {
                     Watch((context) {
                       final elapsed = ctrl.recordingSeconds.value;
                       final speechSecs = ctrl.speechSeconds.value;
-                      final silenceSecs =
-                          (elapsed - speechSecs).clamp(0.0, elapsed);
+                      final silenceSecs = (elapsed - speechSecs).clamp(
+                        0.0,
+                        elapsed,
+                      );
                       final speechPct = elapsed > 0.5
                           ? (speechSecs / elapsed * 100).round()
                           : null;
@@ -315,8 +319,9 @@ class RecorderCard extends StatelessWidget {
 
                       String clock(double secs) {
                         final m = secs ~/ 60;
-                        final s =
-                            (secs % 60).toStringAsFixed(1).padLeft(4, '0');
+                        final s = (secs % 60)
+                            .toStringAsFixed(1)
+                            .padLeft(4, '0');
                         return '$m:$s';
                       }
 
@@ -324,11 +329,8 @@ class RecorderCard extends StatelessWidget {
                       final (statusText, statusColor) = paused
                           ? ('Paused', tokens.statusWarning)
                           : speech
-                              ? (
-                                  'Recording — Voice detected',
-                                  tokens.statusGood
-                                )
-                              : ('Recording — Silence', tokens.silence);
+                          ? ('Recording — Voice detected', tokens.statusGood)
+                          : ('Recording — Silence', tokens.silence);
 
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -349,8 +351,7 @@ class RecorderCard extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 AnimatedContainer(
-                                  duration:
-                                      const Duration(milliseconds: 150),
+                                  duration: const Duration(milliseconds: 150),
                                   width: 10,
                                   height: 10,
                                   decoration: BoxDecoration(
@@ -389,8 +390,9 @@ class RecorderCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 10),
                           SpeechRatioBar(
-                            speechFraction:
-                                elapsed > 0 ? speechSecs / elapsed : 0,
+                            speechFraction: elapsed > 0
+                                ? speechSecs / elapsed
+                                : 0,
                             speechLabel: speechPct == null
                                 ? 'Speech ${clock(speechSecs)}'
                                 : 'Speech ${clock(speechSecs)} ($speechPct%)',
@@ -429,7 +431,7 @@ class RecorderCard extends StatelessWidget {
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              filePath.split('/').last,
+                              fileName(filePath),
                               style: TextStyle(
                                 fontSize: 11,
                                 color: Theme.of(context).hintColor,

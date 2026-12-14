@@ -31,7 +31,9 @@ class ModelPicker extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const SectionHeader(
-            icon: Icons.model_training, title: 'Transcription model'),
+          icon: Icons.model_training,
+          title: 'Transcription model',
+        ),
         const SizedBox(height: 4),
         Watch((context) {
           final loaded = ctrl.modelLoaded.value;
@@ -74,9 +76,11 @@ class ModelPicker extends StatelessWidget {
             child: TextButton.icon(
               onPressed: busy ? null : () => _pickCustom(context),
               icon: const Icon(Icons.folder_open, size: 16),
-              label: Text(isCustom
-                  ? 'Custom model loaded — pick another'
-                  : 'Load custom model file…'),
+              label: Text(
+                isCustom
+                    ? 'Custom model loaded — pick another'
+                    : 'Load custom model file…',
+              ),
               style: TextButton.styleFrom(
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
@@ -142,8 +146,8 @@ class _ModelRow extends StatelessWidget {
                   isActive
                       ? Icons.check_circle
                       : isInstalled
-                          ? Icons.download_done
-                          : Icons.cloud_download_outlined,
+                      ? Icons.download_done
+                      : Icons.cloud_download_outlined,
                   size: 16,
                   color: statusColor,
                 ),
@@ -152,9 +156,13 @@ class _ModelRow extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('${model.label} · ${model.detail}',
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w600)),
+                      Text(
+                        '${model.label} · ${model.detail}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       const SizedBox(height: 1),
                       if (isDownloading)
                         Padding(
@@ -183,9 +191,15 @@ class _ModelRow extends StatelessWidget {
                       else
                         Text(
                           '${model.approxMb} MB · '
-                          '${isActive ? 'active' : isInstalled ? 'downloaded' : 'tap to download'}',
+                          '${isActive
+                              ? 'active'
+                              : isInstalled
+                              ? 'downloaded'
+                              : 'tap to download'}',
                           style: TextStyle(
-                              fontSize: 11, color: scheme.onSurfaceVariant),
+                            fontSize: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                     ],
                   ),
@@ -195,8 +209,11 @@ class _ModelRow extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     tooltip: 'Delete download',
                     onPressed: disabled ? null : onDelete,
-                    icon: Icon(Icons.delete_outline,
-                        size: 18, color: tokens.statusCritical),
+                    icon: Icon(
+                      Icons.delete_outline,
+                      size: 18,
+                      color: tokens.statusCritical,
+                    ),
                   ),
               ],
             ),

@@ -61,8 +61,11 @@ class HeroHeader extends StatelessWidget {
                   color: Colors.white.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.graphic_eq,
-                    color: Colors.white, size: 22),
+                child: const Icon(
+                  Icons.graphic_eq,
+                  color: Colors.white,
+                  size: 22,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -98,7 +101,7 @@ class HeroHeader extends StatelessWidget {
           const SizedBox(height: 16),
           Watch((context) {
             final recording = ctrl.isCapturing.value;
-            final paused = ctrl.isCapturepaused.value;
+            final paused = ctrl.isCapturePaused.value;
             final replaying = ctrl.isReplaying.value;
             final (icon, label, tint) = recording
                 ? (
@@ -107,27 +110,31 @@ class HeroHeader extends StatelessWidget {
                     paused ? tokens.statusWarning : scheme.error,
                   )
                 : replaying
-                    ? (Icons.play_circle, 'Playing', tokens.statusGood)
-                    : (Icons.check_circle, 'Ready', tokens.statusGood);
+                ? (Icons.play_circle, 'Playing', tokens.statusGood)
+                : (Icons.check_circle, 'Ready', tokens.statusGood);
             return Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 _StatusPill(icon: icon, label: label, tint: tint),
-                Watch((context) => _StatusPill(
-                      icon: Icons.memory,
-                      label: ctrl.modelLoaded.value
-                          ? 'Model ready'
-                          : 'Loading model',
-                      tint: ctrl.modelLoaded.value
-                          ? tokens.statusGood
-                          : tokens.statusWarning,
-                    )),
-                Watch((context) => _StatusPill(
-                      icon: Icons.library_music_outlined,
-                      label: '${ctrl.recordings.value.length} recordings',
-                      tint: Colors.white,
-                    )),
+                Watch(
+                  (context) => _StatusPill(
+                    icon: Icons.memory,
+                    label: ctrl.modelLoaded.value
+                        ? 'Model ready'
+                        : 'Loading model',
+                    tint: ctrl.modelLoaded.value
+                        ? tokens.statusGood
+                        : tokens.statusWarning,
+                  ),
+                ),
+                Watch(
+                  (context) => _StatusPill(
+                    icon: Icons.library_music_outlined,
+                    label: '${ctrl.recordings.value.length} recordings',
+                    tint: Colors.white,
+                  ),
+                ),
               ],
             );
           }),
@@ -159,7 +166,11 @@ class _StatusPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: tint == Colors.white ? Colors.white : tint),
+          Icon(
+            icon,
+            size: 14,
+            color: tint == Colors.white ? Colors.white : tint,
+          ),
           const SizedBox(width: 6),
           Text(
             label,

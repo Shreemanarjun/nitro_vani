@@ -709,14 +709,16 @@ private:
 // Immortal: detached load/transcribe/flush threads and the live worker capture
 // `this`; destroying the singleton at exit() would race them (and destroying a
 // joinable std::thread member calls std::terminate()).
-VaniSpeechImpl& g_speechImpl = *new VaniSpeechImpl();
+// Constructed inside the registrar below, never as a namespace-scope
+// reference: __attribute__((constructor)) can run before dynamic initializers,
+// which registered a null impl (NotInitialized on Android).
 
 } // namespace
 
 #if defined(_MSC_VER)
-static int _vani_speech_autoregister = (vani_speech_register_impl(&g_speechImpl), 0);
+static int _vani_speech_autoregister = (vani_speech_register_impl(new VaniSpeechImpl()), 0);
 #else
 __attribute__((constructor)) static void _vani_speech_autoregister() {
-    vani_speech_register_impl(&g_speechImpl);
+    vani_speech_register_impl(new VaniSpeechImpl());
 }
 #endif

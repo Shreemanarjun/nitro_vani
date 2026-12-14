@@ -74,7 +74,8 @@ class _TranscriptViewState extends State<TranscriptView> {
 
     final avgMs = segs.isEmpty
         ? 0
-        : (segs.fold<int>(0, (a, s) => a + s.inferenceMs) / segs.length).round();
+        : (segs.fold<int>(0, (a, s) => a + s.inferenceMs) / segs.length)
+              .round();
 
     return Container(
       width: double.infinity,
@@ -125,7 +126,9 @@ class _TranscriptViewState extends State<TranscriptView> {
             ConstrainedBox(
               // Grows with content, then scrolls — works inside the card's
               // (unbounded) parent ListView.
-              constraints: BoxConstraints(maxHeight: widget.compact ? 240 : 360),
+              constraints: BoxConstraints(
+                maxHeight: widget.compact ? 240 : 360,
+              ),
               child: ListView.separated(
                 controller: _scroll,
                 shrinkWrap: true,
@@ -141,7 +144,10 @@ class _TranscriptViewState extends State<TranscriptView> {
                       compact: widget.compact,
                     );
                   }
-                  return _PartialCard(segment: partial!, compact: widget.compact);
+                  return _PartialCard(
+                    segment: partial!,
+                    compact: widget.compact,
+                  );
                 },
               ),
             ),
@@ -313,10 +319,11 @@ class _LatencyBadge extends StatelessWidget {
     final color = rtf <= 1.0
         ? tokens.statusGood
         : rtf <= 2.0
-            ? tokens.statusWarning
-            : tokens.statusCritical;
+        ? tokens.statusWarning
+        : tokens.statusCritical;
     return Tooltip(
-      message: 'transcribed in ${_fmtMs(inferenceMs)} '
+      message:
+          'transcribed in ${_fmtMs(inferenceMs)} '
           '(${rtf.toStringAsFixed(rtf < 10 ? 1 : 0)}× real-time)',
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -527,7 +534,10 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
 
   void _toast(BuildContext context, String message) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(milliseconds: 1800)),
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(milliseconds: 1800),
+      ),
     );
   }
 
@@ -556,8 +566,11 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
                     color: tokens.dataPrimary.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(Icons.article_outlined,
-                      color: tokens.dataPrimary, size: 20),
+                  child: Icon(
+                    Icons.article_outlined,
+                    color: tokens.dataPrimary,
+                    size: 20,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -566,9 +579,7 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
                     children: [
                       Text(
                         'Markdown Transcript',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
+                        style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(fontWeight: FontWeight.w800),
                       ),
                       Text(
@@ -590,13 +601,13 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
                     child: IconButton.filledTonal(
                       onPressed: hasContent
                           ? () => Clipboard.setData(
-                                ClipboardData(
-                                  text: buildChunkedMarkdownTranscript(
-                                    ctrl.transcriptSegments.value,
-                                    _visiblePartial(ctrl.partialSegment.value),
-                                  ),
+                              ClipboardData(
+                                text: buildChunkedMarkdownTranscript(
+                                  ctrl.transcriptSegments.value,
+                                  _visiblePartial(ctrl.partialSegment.value),
                                 ),
-                              )
+                              ),
+                            )
                           : null,
                       icon: const Icon(Icons.copy_all_outlined),
                     ),
@@ -727,15 +738,17 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
               if (segs.isEmpty) {
                 return _MarkdownEmptyState(
                   referenceMode:
-                      widget.ctrl.modelKind.value != 'Whisper tiny.en',
+                      widget.ctrl.activeModelId.value == 'reference' ||
+                      !widget.ctrl.modelLoaded.value,
                 );
               }
               final buffer = StringBuffer();
               for (final s in segs) {
                 final t = s.text.trim();
                 if (t.isEmpty) continue;
-                buffer
-                    .write('[${_escapeTextf(t)}](vani://chunk/${s.startMs}) ');
+                buffer.write(
+                  '[${_escapeTextf(t)}](vani://chunk/${s.startMs}) ',
+                );
               }
               return TextfOptions(
                 onLinkTap: (url, _) => widget.onChunkTap(context, url),
@@ -871,7 +884,9 @@ class _TranscriptMetric extends StatelessWidget {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -934,9 +949,9 @@ class _MarkdownEmptyState extends StatelessWidget {
           Text(
             referenceMode
                 ? 'Use Whisper tiny for real speech-to-text; empty chunks '
-                    'are hidden from the transcript.'
+                      'are hidden from the transcript.'
                 : 'Each transcript chunk includes a visible marker, '
-                    'timestamp range, confidence, and engine latency.',
+                      'timestamp range, confidence, and engine latency.',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
           ),
@@ -1009,8 +1024,7 @@ int _wordCount(
 
 List<plugin.TranscriptSegment> _textSegments(
   List<plugin.TranscriptSegment> segments,
-) =>
-    segments.where((segment) => segment.text.trim().isNotEmpty).toList();
+) => segments.where((segment) => segment.text.trim().isNotEmpty).toList();
 
 plugin.TranscriptSegment? _visiblePartial(plugin.TranscriptSegment? partial) {
   if (partial == null || partial.text.trim().isEmpty) return null;
