@@ -238,6 +238,8 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
         noiseSuppression: Bool, echoCancellation: Bool, autoGain: Bool
     ) {
         // Apple exposes one combined voice-processing mode.
+        stateLock.lock()
+        defer { stateLock.unlock() }
         wantVoiceProcessing = noiseSuppression || echoCancellation || autoGain
     }
 
@@ -380,11 +382,15 @@ public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
     }
 
     public func pauseCapture() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard _isCapturing.value else { return }
         _isCapturePaused.value = true
     }
 
     public func resumeCapture() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard _isCapturing.value else { return }
         _isCapturePaused.value = false
     }

@@ -192,7 +192,7 @@ partial file).
 | `Uint8List normalizePcm(Uint8List pcm, double targetPeakDb)` | peak-normalize (e.g. `-1.0`) |
 | `Float32List computePeaks(String path, int buckets)` | streamed file envelope (no full load) |
 | `Uint8List detectSpeechFile(String path, int windowMs, double thresholdDb)` | file variant of `detectSpeech` |
-| `AudioFileInfo getAudioInfo(String path)` | header info for WAV / MP3 / FLAC (native layout) |
+| `AudioInfo getAudioInfo(String path)` | header info for WAV / MP3 / FLAC (native layout) |
 | `Future<int> transcodeToWav(String inPath, String outPath, int sampleRate)` | decode any supported format → 16-bit mono WAV, returns frames |
 
 `WavInfo { int sampleRate, channels, bitsPerSample, dataBytes, durationMs; }`
@@ -236,7 +236,7 @@ Dart API is identical either way.
 |---|---|---|
 | **iOS** | Vendored `ios/nitro_vani/whisper.xcframework` (device + sim), linked by SPM (`binaryTarget`) and CocoaPods (`vendored_frameworks`). Rebuild with `scripts/build_whisper_apple.sh ios`. | ✅ verified on the simulator |
 | **Android** | NDK CMake `-DVANI_WITH_WHISPER=ON` via `-Pvani.whisper=true` (set in `example/android/gradle.properties`). | ✅ verified on the emulator |
-| **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (arm64), same SPM/CocoaPods wiring. Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
+| **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (universal arm64 + x86_64), same SPM/CocoaPods wiring. Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
 | **Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
 
 Enable, once: `scripts/fetch_whisper.sh` (vendor sources), then the per-platform

@@ -22,9 +22,13 @@
   seek pre-rolls the full queue, no AVAudio calls on a torn-down session
   (fixed an abort on stop after a seek).
 * `startReplay` is WAV-only on every platform (was format-dependent).
+* `trimWav` / `transcodeToWav` delete their partial output on failure.
+* Example: Stop on the playing recording stops it; picking another recording
+  stops and restarts playback; model downloads check the HTTP status.
 
 ### Packaging
 * One Swift source (`ios/Classes`), symlinked into macOS and both SPM targets.
+* macOS `whisper.xcframework` is universal (arm64 + x86_64).
 * CocoaPods links the same `whisper.xcframework` as SPM (device builds and
   macOS included); `scripts/build_whisper_apple.sh` replaces the iOS-only script.
 * Real podspec / pubspec metadata.

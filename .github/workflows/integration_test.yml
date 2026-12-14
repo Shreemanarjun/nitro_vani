@@ -65,7 +65,11 @@ jobs:
 
       # Phase 2: functional suite (debug — VM service needed for test comms)
       - name: Integration tests (macOS)
-        run: flutter test integration_test/desktop_test.dart -d macos --dart-define=CI=true
+        # app_test: a whisper build auto-fetches the default model (~31 MB) on
+        # first launch; the test waits for it to load.
+        run: |
+          flutter test integration_test/desktop_test.dart -d macos --dart-define=CI=true
+          flutter test integration_test/app_test.dart -d macos --dart-define=CI=true
         working-directory: example
 
   # ── iOS ──────────────────────────────────────────────────────────────────────
@@ -202,7 +206,9 @@ jobs:
 
       # Phase 2: functional suite on the miniaudio null backend
       - name: Integration tests (Windows)
-        run: flutter test integration_test/desktop_test.dart -d windows --dart-define=CI=true
+        run: |
+          flutter test integration_test/desktop_test.dart -d windows --dart-define=CI=true
+          flutter test integration_test/app_test.dart -d windows --dart-define=CI=true
         working-directory: example
         env:
           NITRO_VANI_NULL_AUDIO: "1"

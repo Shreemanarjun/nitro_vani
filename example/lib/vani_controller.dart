@@ -14,6 +14,10 @@ import 'model_catalog.dart';
 /// Last path segment for both `/` and Windows `\\` separators.
 String fileName(String path) => path.split(RegExp(r'[/\\]')).last;
 
+/// `dir` + `name` with the platform's separator.
+String joinPath(String dir, String name) =>
+    '$dir${Platform.pathSeparator}$name';
+
 /// A saved recording with its file facts, read once per refresh (never in a
 /// widget's build).
 typedef Recording = ({
@@ -249,12 +253,12 @@ class VaniController {
 
   Future<File> _modelFile(WhisperModel m) async {
     final dir = await getApplicationSupportDirectory();
-    return File('${dir.path}/${m.filename}');
+    return File(joinPath(dir.path, m.filename));
   }
 
   Future<File> _modelPrefFile() async {
     final dir = await getApplicationSupportDirectory();
-    return File('${dir.path}/model_pref.json');
+    return File(joinPath(dir.path, 'model_pref.json'));
   }
 
   /// Rescans which catalog models are downloaded on this device.
@@ -262,7 +266,7 @@ class VaniController {
     final dir = await getApplicationSupportDirectory();
     final ids = <String>{};
     for (final m in kWhisperModels) {
-      final f = File('${dir.path}/${m.filename}');
+      final f = File(joinPath(dir.path, m.filename));
       if (f.existsSync() && f.lengthSync() > 1000000) ids.add(m.id);
     }
     installedModelIds.value = ids;
@@ -308,7 +312,7 @@ class VaniController {
     try {
       final dir = await getApplicationSupportDirectory();
       final bytes = await rootBundle.load('assets/models/vani_reference.model');
-      final file = File('${dir.path}/vani_reference.model');
+      final file = File(joinPath(dir.path, 'vani_reference.model'));
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
       modelLoaded.value = await _vani.speech.loadModel(file.path);
       modelKind.value = 'Reference (bundled)';
@@ -335,6 +339,13 @@ class VaniController {
           final response = await (await client.getUrl(
             Uri.parse(m.url),
           )).close();
+          if (response.statusCode != HttpStatus.ok) {
+            await response.drain<void>();
+            throw HttpException(
+              'HTTP ${response.statusCode}',
+              uri: Uri.parse(m.url),
+            );
+          }
           final total = response.contentLength;
           // Download beside the target and rename on completion, so an
           // interrupted download never looks like an installed model.
@@ -584,7 +595,7 @@ class VaniController {
 
   Future<Directory> _getRecordingsDir() async {
     final base = await getApplicationDocumentsDirectory();
-    final dir = Directory('${base.path}/recordings');
+    final dir = Directory(joinPath(base.path, 'recordings'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return dir;
   }
@@ -665,7 +676,7 @@ class VaniController {
       if (saveToFile.value || willTranscribe) {
         final dir = _recordingsDir ?? await _getRecordingsDir();
         final ts = DateTime.now().millisecondsSinceEpoch;
-        filePath = '${dir.path}/recording_$ts.wav';
+        filePath = joinPath(dir.path, 'recording_$ts.wav');
         recordingFilePath.value = filePath;
       }
 
@@ -866,6 +877,9 @@ class VaniController {
   // --- Replay ---
 
   Future<void> startReplay(String filePath) async {
+    // The native startReplay is a no-op while playing: stop first so
+    // switching recordings actually switches the audio.
+    if (isReplaying.value) await stopReplay();
     isLoading.value = true;
     error.value = null;
     try {

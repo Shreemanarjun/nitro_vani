@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
@@ -266,7 +265,9 @@ class RecordingsCard extends StatelessWidget {
                         replayPath == rec.file.path && isReplaying,
                     // Loads this recording's stored transcript into the
                     // workspace, then plays it.
-                    onPlay: () => ctrl.openRecording(rec.file.path),
+                    onPlay: () => replayPath == rec.file.path && isReplaying
+                        ? ctrl.stopReplay()
+                        : ctrl.openRecording(rec.file.path),
                     onDelete: () => ctrl.deleteRecording(rec.file),
                   ),
                 ),

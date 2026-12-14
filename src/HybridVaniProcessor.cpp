@@ -416,6 +416,7 @@ public:
                         int64_t sampleRate, NitroError* _nitro_err,
                         int64_t dartPort) override {
         std::thread([inPath, outPath, sampleRate, _nitro_err, dartPort] {
+            bool outCreated = false; // only delete a file we created
             try {
                 if (sampleRate <= 0) {
                     throw std::runtime_error("transcodeToWav: sampleRate must be > 0");
@@ -434,6 +435,7 @@ public:
                 } closer{&decoder};
 
                 auto out = openFile(outPath, "wb");
+                outCreated = true;
                 uint8_t header[kWavHeaderSize];
                 buildWavHeader(header, (uint32_t)sampleRate, 1, 16, 0); // patched below
                 if (std::fwrite(header, 1, kWavHeaderSize, out.get()) !=
@@ -468,6 +470,8 @@ public:
                 }
                 postInt64(dartPort, (int64_t)totalFrames);
             } catch (const std::exception& e) {
+                // `out` is already closed (scope exit): drop the truncated file.
+                if (outCreated) std::remove(outPath.c_str());
                 fillError(_nitro_err, "IOError", e.what());
                 postNull(dartPort);
             }
@@ -630,6 +634,7 @@ public:
                  const std::string& outPath, NitroError* _nitro_err,
                  int64_t dartPort) override {
         std::thread([inPath, startMs, endMs, outPath, _nitro_err, dartPort] {
+            bool outCreated = false; // only delete a file we created
             try {
                 auto in = openFile(inPath, "rb");
                 const ParsedWav wav = parseWavHeader(in.get(), inPath);
@@ -654,6 +659,7 @@ public:
                 const uint64_t rangeBytes = end - begin;
 
                 auto out = openFile(outPath, "wb");
+                outCreated = true;
                 uint8_t header[kWavHeaderSize];
                 buildWavHeader(header, wav.sampleRate, wav.channels, 16,
                                clampU32(rangeBytes));
@@ -677,6 +683,8 @@ public:
                 }
                 postInt64(dartPort, (int64_t)rangeBytes);
             } catch (const std::exception& e) {
+                // `out` is already closed (scope exit): drop the truncated file.
+                if (outCreated) std::remove(outPath.c_str());
                 fillError(_nitro_err, "IOError", e.what());
                 postNull(dartPort);
             }
