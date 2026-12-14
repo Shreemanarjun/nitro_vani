@@ -738,8 +738,9 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
               if (segs.isEmpty) {
                 return _MarkdownEmptyState(
                   referenceMode:
+                      !widget.ctrl.modelLoaded.value ||
                       widget.ctrl.activeModelId.value == 'reference' ||
-                      !widget.ctrl.modelLoaded.value,
+                      widget.ctrl.activeEngine.value == 'reference',
                 );
               }
               final buffer = StringBuffer();
@@ -948,8 +949,8 @@ class _MarkdownEmptyState extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             referenceMode
-                ? 'Use Whisper tiny for real speech-to-text; empty chunks '
-                      'are hidden from the transcript.'
+                ? 'Use a real speech-to-text model for more than audio '
+                      'chunks; empty chunks are hidden from the transcript.'
                 : 'Each transcript chunk includes a visible marker, '
                       'timestamp range, confidence, and engine latency.',
             textAlign: TextAlign.center,

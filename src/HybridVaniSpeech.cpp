@@ -596,21 +596,26 @@ public:
                 postNull(dartPort);
                 return;
             }
-            FILE* fp = std::fopen(modelPath.c_str(), "rb");
-            if (!fp) {
-                fillError(_nitro_err, "IOError",
-                          "Model file not found: " + modelPath);
-                postNull(dartPort);
-                return;
-            }
-            std::fseek(fp, 0, SEEK_END);
-            const long size = std::ftell(fp);
-            std::fclose(fp);
-            if (size <= 0) {
-                fillError(_nitro_err, "ArgumentError",
-                          "Model file is empty: " + modelPath);
-                postNull(dartPort);
-                return;
+            // Built-in engines load local model files; external engines own
+            // their path contract (model directories, URLs, cloud handles…),
+            // so only validate files for built-ins and let plugins decide.
+            if (engine.builtIn) {
+                FILE* fp = std::fopen(modelPath.c_str(), "rb");
+                if (!fp) {
+                    fillError(_nitro_err, "IOError",
+                              "Model file not found: " + modelPath);
+                    postNull(dartPort);
+                    return;
+                }
+                std::fseek(fp, 0, SEEK_END);
+                const long size = std::ftell(fp);
+                std::fclose(fp);
+                if (size <= 0) {
+                    fillError(_nitro_err, "ArgumentError",
+                              "Model file is empty: " + modelPath);
+                    postNull(dartPort);
+                    return;
+                }
             }
 
             char* engineError = nullptr;
@@ -628,36 +633,42 @@ public:
 
             RegisteredEngine oldEngine;
             void* oldHandle = nullptr;
+            void* rejectedHandle = nullptr;
+            std::string rejectMessage;
             {
                 std::lock_guard<std::mutex> sessionLock(_mutex);
                 if (_transcribing.load()) {
-                    engine.unload(handle);
-                    fillError(_nitro_err, "StateError",
-                              "Stop the live session before loading a model");
-                    postNull(dartPort);
-                    return;
+                    rejectedHandle = handle;
+                    rejectMessage = "Stop the live session before loading a model";
+                } else {
+                    RegisteredEngine still;
+                    if (!registry().find(engine.name, still) ||
+                        still.transcribe != engine.transcribe) {
+                        rejectedHandle = handle;
+                        rejectMessage =
+                            "Recognition engine was unregistered while loading: " +
+                            engine.name;
+                    } else {
+                        std::lock_guard<std::mutex> engineLock(_engineMutex);
+                        if (_activeHandle) {
+                            oldEngine = _activeEngine;
+                            oldHandle = _activeHandle;
+                        }
+                        _activeEngine = engine;
+                        _activeHandle = handle;
+                        _activeEngineName = engine.name;
+                        _modelPath = modelPath;
+                        _modelLoaded.store(true);
+                    }
                 }
-                RegisteredEngine still;
-                if (!registry().find(engine.name, still) ||
-                    still.transcribe != engine.transcribe) {
-                    engine.unload(handle);
-                    fillError(_nitro_err, "StateError",
-                              "Recognition engine was unregistered while "
-                              "loading: " +
-                                  engine.name);
-                    postNull(dartPort);
-                    return;
+            }
+            if (!rejectMessage.empty()) {
+                if (rejectedHandle && engine.unload) {
+                    engine.unload(rejectedHandle);
                 }
-                std::lock_guard<std::mutex> engineLock(_engineMutex);
-                if (_activeHandle) {
-                    oldEngine = _activeEngine;
-                    oldHandle = _activeHandle;
-                }
-                _activeEngine = engine;
-                _activeHandle = handle;
-                _activeEngineName = engine.name;
-                _modelPath = modelPath;
-                _modelLoaded.store(true);
+                fillError(_nitro_err, "StateError", rejectMessage);
+                postNull(dartPort);
+                return;
             }
             if (oldHandle && oldEngine.unload) oldEngine.unload(oldHandle);
             postBool(dartPort, true);

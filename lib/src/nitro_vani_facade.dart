@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'vani_audio.native.dart';
+import 'vani_paths.dart';
 import 'vani_permission.native.dart';
 import 'vani_processor.native.dart';
 import 'vani_speech.native.dart';
@@ -62,12 +63,10 @@ extension NitroVaniStreaming on NitroVani {
     String language = 'auto',
     int sampleRate = 16000,
   }) async {
-    if (path.toLowerCase().endsWith('.wav')) {
+    if (isWavPath(path)) {
       return speech.transcribeFile(path, language);
     }
-    final tmp =
-        '${Directory.systemTemp.path}'
-        '/vani_decode_${DateTime.now().microsecondsSinceEpoch}.wav';
+    final tmp = decodeTempWavPath();
     await processor.transcodeToWav(path, tmp, sampleRate);
     try {
       return await speech.transcribeFile(tmp, language);

@@ -55,6 +55,9 @@ jobs:
       - name: Analyze
         run: flutter analyze && (cd example && flutter analyze)
 
+      - name: Unit tests (root)
+        run: flutter test
+
       - name: Generated bindings up to date
         run: dart run nitrogen_cli:nitrogen generate --check
 

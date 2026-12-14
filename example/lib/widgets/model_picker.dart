@@ -62,6 +62,20 @@ class ModelPicker extends StatelessWidget {
         }),
         const SizedBox(height: 10),
         Watch((context) {
+          final hasWhisper = ctrl.availableEngines.value.contains('whisper');
+          if (!hasWhisper) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                'Whisper engine is not included in this build — load a custom '
+                'model file below, or use a whisper-enabled build.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            );
+          }
           final installed = ctrl.installedModelIds.value;
           final active = ctrl.activeModelId.value;
           final downloadingId = ctrl.downloadingModelId.value;

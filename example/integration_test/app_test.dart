@@ -45,36 +45,40 @@ void main() {
       final a = await wav('switch_a.wav', 3000);
       final b = await wav('switch_b.wav', 2000);
       final ctrl = VaniController();
-      await ctrl.startReplay(a);
-      if (!vani.audio.isReplaying) {
-        // Headless CI without an output device: nothing to switch.
+      try {
+        await ctrl.startReplay(a);
+        if (!vani.audio.isReplaying) {
+          // Headless CI without an output device: nothing to switch.
+          expect(
+            const bool.fromEnvironment('CI'),
+            isTrue,
+            reason: '${ctrl.error.value}',
+          );
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        expect(vani.audio.replayPositionMs, greaterThan(400));
+
+        await ctrl.startReplay(b);
+        expect(ctrl.replayFilePath.value, b);
+        expect(ctrl.replayDurationMs.value, 2000);
+        expect(vani.audio.isReplaying, isTrue);
         expect(
-          const bool.fromEnvironment('CI'),
-          isTrue,
-          reason: '${ctrl.error.value}',
+          vani.audio.replayPositionMs,
+          lessThan(400),
+          reason: 'the new file must start from 0, not continue the old one',
         );
+
+        await ctrl.stopReplay();
+        expect(vani.audio.isReplaying, isFalse);
+        expect(ctrl.replayFilePath.value, isNull);
+      } finally {
         ctrl.dispose();
-        return;
+        for (final path in [a, b]) {
+          final f = File(path);
+          if (f.existsSync()) f.deleteSync();
+        }
       }
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      expect(vani.audio.replayPositionMs, greaterThan(400));
-
-      await ctrl.startReplay(b);
-      expect(ctrl.replayFilePath.value, b);
-      expect(ctrl.replayDurationMs.value, 2000);
-      expect(vani.audio.isReplaying, isTrue);
-      expect(
-        vani.audio.replayPositionMs,
-        lessThan(400),
-        reason: 'the new file must start from 0, not continue the old one',
-      );
-
-      await ctrl.stopReplay();
-      expect(vani.audio.isReplaying, isFalse);
-      expect(ctrl.replayFilePath.value, isNull);
-      ctrl.dispose();
-      File(a).deleteSync();
-      File(b).deleteSync();
     },
   );
 

@@ -742,7 +742,9 @@ void vaniSuite({
   // a test can prove the public vani_speech_engine.h plug-in ABI end to end.
   // Returns null on mobile (no host compiler) or when no C compiler is found.
   Future<(DynamicLibrary, String)?> buildMockEngine() async {
-    if (!Platform.isMacOS && !Platform.isLinux) return null;
+    if (!Platform.isMacOS && !Platform.isLinux && !Platform.isWindows) {
+      return null;
+    }
     Directory? root;
     var dir = Directory.current;
     for (var i = 0; i < 5; i++) {
@@ -762,18 +764,101 @@ void vaniSuite({
       'engines${Platform.pathSeparator}vani_mock_engine.c',
     );
     if (!src.existsSync()) return null;
-    final ext = Platform.isMacOS ? 'dylib' : 'so';
+    final includeDir = '${root.path}${Platform.pathSeparator}src';
+    final ext = Platform.isWindows
+        ? 'dll'
+        : Platform.isMacOS
+        ? 'dylib'
+        : 'so';
     final out = tmpPath('libvani_mock_engine.$ext');
-    final result = await Process.run('cc', [
-      if (Platform.isMacOS) '-dynamiclib' else '-shared',
-      '-fPIC',
-      '-I',
-      '${root.path}${Platform.pathSeparator}src',
-      '-o',
-      out,
-      src.path,
-    ]);
-    if (result.exitCode != 0) return null;
+    final outFile = File(out);
+    if (outFile.existsSync()) outFile.deleteSync();
+
+    Future<bool> tryCompile(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+    }) async {
+      try {
+        final result = await Process.run(
+          executable,
+          arguments,
+          workingDirectory: workingDirectory,
+        );
+        return result.exitCode == 0 && outFile.existsSync();
+      } on ProcessException {
+        return false;
+      }
+    }
+
+    var built = false;
+    if (Platform.isWindows) {
+      final temp = Directory.systemTemp.path;
+      // Direct MSVC (developer prompt / PATH), then a plain MinGW/LLVM toolchain.
+      built = await tryCompile(
+        'cl',
+        ['/nologo', '/LD', '/I$includeDir', '/Fe:$out', src.path],
+        workingDirectory: temp,
+      );
+      if (!built) {
+        for (final compiler in ['gcc', 'clang']) {
+          built = await tryCompile(compiler, [
+            '-shared',
+            '-I$includeDir',
+            '-o',
+            out,
+            src.path,
+          ], workingDirectory: temp);
+          if (built) break;
+        }
+      }
+      if (!built) {
+        // GitHub Actions Windows runners have MSVC installed but not on PATH.
+        const vswhere =
+            r'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe';
+        if (File(vswhere).existsSync()) {
+          final located = await Process.run(vswhere, [
+            '-latest',
+            '-products',
+            '*',
+            '-requires',
+            'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-property',
+            'installationPath',
+          ]);
+          final install = located.exitCode == 0
+              ? (located.stdout as String).trim()
+              : '';
+          if (install.isNotEmpty) {
+            final vcvars =
+                '$install\\VC\\Auxiliary\\Build\\vcvars64.bat';
+            if (File(vcvars).existsSync()) {
+              final command =
+                  'call "$vcvars" >nul && '
+                  'cl /nologo /LD /I"$includeDir" /Fe:"$out" "${src.path}"';
+              final result = await Process.run(
+                'cmd',
+                ['/c', command],
+                workingDirectory: temp,
+              );
+              built =
+                  result.exitCode == 0 && File(out).existsSync();
+            }
+          }
+        }
+      }
+    } else {
+      built = await tryCompile('cc', [
+        if (Platform.isMacOS) '-dynamiclib' else '-shared',
+        '-fPIC',
+        '-I',
+        includeDir,
+        '-o',
+        out,
+        src.path,
+      ]);
+    }
+    if (!built) return null;
     return (DynamicLibrary.open(out), out);
   }
 
@@ -835,6 +920,7 @@ void vaniSuite({
         1,
         reason: 're-registering replaces instead of duplicating',
       );
+      final modelDir = tmpPath('engine_dir.mock');
       try {
         final modelPath = tmpPath('engine_model.mock');
         File(modelPath).writeAsBytesSync([1, 2, 3, 4]);
@@ -858,6 +944,24 @@ void vaniSuite({
         final plain = tmpPath('engine_plain.bin');
         File(plain).writeAsBytesSync([5, 6, 7, 8]);
         expect(await vani.speech.loadModelWithEngine('mock', plain), isTrue);
+        expect(vani.speech.activeEngine, 'mock');
+
+        // External engines own their path contract: a model directory (Vosk-
+        // style) or cloud URI must reach the engine without a pre-load file
+        // existence check rejecting it.
+        Directory(modelDir).createSync();
+        expect(
+          await vani.speech.loadModelWithEngine('mock', modelDir),
+          isTrue,
+        );
+        expect(vani.speech.activeEngine, 'mock');
+        expect(
+          await vani.speech.loadModelWithEngine(
+            'mock',
+            'cloud://models/vosk-small',
+          ),
+          isTrue,
+        );
         expect(vani.speech.activeEngine, 'mock');
 
         // Live path calls the same external engine from the worker thread.
@@ -898,7 +1002,12 @@ void vaniSuite({
         if (vani.speech.availableEngines.contains('mock')) {
           vani.speech.unregisterEngine('mock');
         }
-        File(libPath).deleteSync();
+        for (final p in [libPath, modelDir]) {
+          final f = FileSystemEntity.isDirectorySync(p)
+              ? Directory(p)
+              : File(p);
+          if (f.existsSync()) f.deleteSync(recursive: true);
+        }
       }
     },
   );

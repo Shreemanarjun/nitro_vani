@@ -29,7 +29,7 @@ typedef Recording = ({
 
 class VaniController {
   VaniController() {
-    _init();
+    unawaited(_init());
   }
 
   final _vani = plugin.NitroVani.instance;
@@ -178,6 +178,7 @@ class VaniController {
   final error = signal<String?>(null);
 
   // --- Internals ---
+  bool _disposed = false;
   plugin.RecordingSession? _session;
   StreamSubscription<plugin.MicPermissionStatus>? _permSub;
   StreamSubscription<plugin.PcmChunk>? _pcmSub;
@@ -186,12 +187,15 @@ class VaniController {
   Timer? _replayPollTimer;
   Directory? _recordingsDir;
 
-  void _init() async {
+  Future<void> _init() async {
     try {
-      permissionStatus.value = await _vani.permission.checkPermission();
+      final status = await _vani.permission.checkPermission();
+      if (_disposed) return;
+      permissionStatus.value = status;
     } catch (_) {}
+    if (_disposed) return;
     _permSub = _vani.permission.permissionStream.listen((s) {
-      permissionStatus.value = s;
+      if (!_disposed) permissionStatus.value = s;
     });
     // Drives the player position from the native getter and detects natural
     // end-of-file completion.
@@ -236,9 +240,13 @@ class VaniController {
       availableEngines.value = _vani.speech.availableEngines;
     } catch (_) {}
     await loadInputDevices();
+    if (_disposed) return;
     await _loadInitialModel();
+    if (_disposed) return;
     _recordingsDir = await _getRecordingsDir();
+    if (_disposed) return;
     await refreshRecordings();
+    if (_disposed) return;
 
     // Auto-stop chunk playback the moment the playhead passes the chunk's end
     // (or replay stops). Reads playingChunkStart via peek() so writing it back
@@ -273,7 +281,9 @@ class VaniController {
 
   /// Rescans which catalog models are downloaded on this device.
   Future<void> refreshInstalledModels() async {
+    if (_disposed) return;
     final dir = await getApplicationSupportDirectory();
+    if (_disposed) return;
     final ids = <String>{};
     for (final m in kWhisperModels) {
       final f = File(joinPath(dir.path, m.filename));
@@ -283,6 +293,7 @@ class VaniController {
   }
 
   Future<void> _saveModelPref() async {
+    if (_disposed) return;
     try {
       await (await _modelPrefFile()).writeAsString(
         jsonEncode({
@@ -296,39 +307,50 @@ class VaniController {
   /// Restores the last-used model at startup; otherwise loads the bundled
   /// reference (non-whisper builds) or auto-fetches the default whisper model.
   Future<void> _loadInitialModel() async {
+    if (_disposed) return;
     await refreshInstalledModels();
+    if (_disposed) return;
     try {
       final pref = await _modelPrefFile();
+      if (_disposed) return;
       if (pref.existsSync()) {
         final data =
             jsonDecode(await pref.readAsString()) as Map<String, dynamic>;
+        if (_disposed) return;
         final activeId = data['activeId'] as String?;
         final customPath = data['customPath'] as String?;
         if (activeId == 'custom' &&
             customPath != null &&
             File(customPath).existsSync()) {
           await loadCustomModel(customPath);
-          if (modelLoaded.value) return;
+          if (_disposed || modelLoaded.value) return;
         }
         final m = whisperModelById(activeId);
         if (m != null && installedModelIds.value.contains(m.id)) {
           await useModel(m);
-          if (modelLoaded.value) return;
+          if (_disposed || modelLoaded.value) return;
         }
       }
     } catch (_) {}
 
+    if (_disposed) return;
     // Nothing stored — bundled reference (non-whisper) or auto-fetch default.
     try {
       final dir = await getApplicationSupportDirectory();
+      if (_disposed) return;
       final bytes = await rootBundle.load('assets/models/vani_reference.model');
+      if (_disposed) return;
       final file = File(joinPath(dir.path, 'vani_reference.model'));
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
-      modelLoaded.value = await _vani.speech.loadModel(file.path);
+      if (_disposed) return;
+      final loaded = await _vani.speech.loadModel(file.path);
+      if (_disposed) return;
+      modelLoaded.value = loaded;
       modelKind.value = 'Reference (bundled)';
       activeModelId.value = 'reference';
       activeEngine.value = _vani.speech.activeEngine;
     } catch (_) {
+      if (_disposed) return;
       // Whisper build: the placeholder is rejected — fetch the default model.
       modelLoaded.value = false;
       modelKind.value = 'Fetching ${kWhisperModels.first.label}…';
@@ -338,9 +360,15 @@ class VaniController {
 
   /// Downloads [m] if needed, loads it, and makes it the active model.
   Future<void> useModel(WhisperModel m) async {
+    if (_disposed) return;
+    if (!availableEngines.value.contains('whisper')) {
+      error.value = 'Whisper engine is not available in this build';
+      return;
+    }
     if (modelDownloadProgress.value != null) return; // a download is in flight
     error.value = null;
     final file = await _modelFile(m);
+    if (_disposed) return;
     try {
       if (!file.existsSync() || file.lengthSync() < 1000000) {
         downloadingModelId.value = m.id;
@@ -350,6 +378,10 @@ class VaniController {
           final response = await (await client.getUrl(
             Uri.parse(m.url),
           )).close();
+          if (_disposed) {
+            await response.drain<void>();
+            return;
+          }
           if (response.statusCode != HttpStatus.ok) {
             await response.drain<void>();
             throw HttpException(
@@ -364,11 +396,13 @@ class VaniController {
           final sink = part.openWrite();
           var received = 0;
           await for (final chunk in response) {
+            if (_disposed) return;
             received += chunk.length;
             sink.add(chunk);
             if (total > 0) modelDownloadProgress.value = received / total;
           }
           await sink.close();
+          if (_disposed) return;
           if (total > 0 && received != total) {
             await part.delete();
             throw HttpException('incomplete download ($received/$total bytes)');
@@ -376,18 +410,25 @@ class VaniController {
           await part.rename(file.path);
         } finally {
           client.close();
-          modelDownloadProgress.value = null;
-          downloadingModelId.value = null;
+          if (!_disposed) {
+            modelDownloadProgress.value = null;
+            downloadingModelId.value = null;
+          }
         }
+        if (_disposed) return;
         await refreshInstalledModels();
+        if (_disposed) return;
       }
-      modelLoaded.value = await _vani.speech.loadModel(file.path);
+      final loaded = await _vani.speech.loadModel(file.path);
+      if (_disposed) return;
+      modelLoaded.value = loaded;
       modelKind.value = '${m.label} · ${m.detail}';
       activeModelId.value = m.id;
       activeEngine.value = _vani.speech.activeEngine;
       customModelPath.value = null;
       await _saveModelPref();
     } catch (e) {
+      if (_disposed) return;
       error.value = 'Model “${m.label}” failed: $e';
       modelDownloadProgress.value = null;
       downloadingModelId.value = null;
@@ -398,9 +439,12 @@ class VaniController {
   /// registered engine by file extension (e.g. whisper for `.bin`/`.gguf`, a
   /// registered LiteRT engine for `.tflite`), else the default engine.
   Future<void> loadCustomModel(String path) async {
+    if (_disposed) return;
     error.value = null;
     try {
-      modelLoaded.value = await _vani.speech.loadModel(path);
+      final loaded = await _vani.speech.loadModel(path);
+      if (_disposed) return;
+      modelLoaded.value = loaded;
       final engine = _vani.speech.activeEngine;
       modelKind.value =
           'Custom · ${fileName(path)}${engine.isEmpty ? '' : ' · $engine'}';
@@ -409,17 +453,20 @@ class VaniController {
       customModelPath.value = path;
       await _saveModelPref();
     } catch (e) {
-      error.value = 'Custom model failed to load: $e';
+      if (!_disposed) error.value = 'Custom model failed to load: $e';
     }
   }
 
   /// Deletes a downloaded catalog model. If it was active, unloads it.
   Future<void> deleteModel(WhisperModel m) async {
+    if (_disposed) return;
     final file = await _modelFile(m);
     try {
       if (file.existsSync()) file.deleteSync();
     } catch (_) {}
+    if (_disposed) return;
     await refreshInstalledModels();
+    if (_disposed) return;
     if (activeModelId.value == m.id) {
       _vani.speech.unloadModel();
       modelLoaded.value = false;
@@ -574,10 +621,13 @@ class VaniController {
   }
 
   Future<void> loadInputDevices() async {
+    if (_disposed) return;
     try {
-      inputDevices.value = await _vani.audio.getInputDevices();
+      final devices = await _vani.audio.getInputDevices();
+      if (_disposed) return;
+      inputDevices.value = devices;
     } catch (_) {
-      inputDevices.value = null;
+      if (!_disposed) inputDevices.value = null;
     }
   }
 
@@ -619,12 +669,15 @@ class VaniController {
   }
 
   Future<void> refreshRecordings() async {
+    if (_disposed) return;
     final dir = _recordingsDir;
     if (dir == null) return;
     final list = <Recording>[];
     await for (final e in dir.list()) {
+      if (_disposed) return;
       if (e is! File || !e.path.endsWith('.wav')) continue;
       final stat = await e.stat();
+      if (_disposed) return;
       list.add((
         file: e,
         bytes: stat.size,
@@ -632,6 +685,7 @@ class VaniController {
         hasTranscript: await File(_sidecarPath(e.path)).exists(),
       ));
     }
+    if (_disposed) return;
     list.sort((a, b) => b.modified.compareTo(a.modified));
     recordings.value = list;
   }
@@ -1041,7 +1095,10 @@ class VaniController {
   // --- Lifecycle ---
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _chunkStopEffect?.call();
+    _chunkStopEffect = null;
     _replayPollTimer?.cancel();
     _permSub?.cancel();
     _pcmSub?.cancel();
