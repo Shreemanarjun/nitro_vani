@@ -18,7 +18,13 @@ CMAKE_ARGS=(
   -DCMAKE_BUILD_TYPE=Release
   "-DTRANSCRIBE_CPP_DIR=$SRC"
 )
-if [ "${VANI_TRANSCRIBE_METAL:-0}" = "1" ]; then
+# Default matches transcribe.cpp's own platform default: Metal on Apple
+# Silicon (needed for real-time streaming of the 0.6B models), CPU elsewhere.
+# Always pass an explicit value so a reused CMake cache can't keep a stale
+# backend choice. Override with VANI_TRANSCRIBE_METAL=0|1 when cross-building.
+if [ -n "${VANI_TRANSCRIBE_METAL:-}" ]; then
+  CMAKE_ARGS+=("-DVANI_TRANSCRIBE_METAL=${VANI_TRANSCRIBE_METAL}")
+elif [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
   CMAKE_ARGS+=(-DVANI_TRANSCRIBE_METAL=ON)
 else
   CMAKE_ARGS+=(-DVANI_TRANSCRIBE_METAL=OFF)

@@ -788,6 +788,10 @@ public:
 
     void startLiveTranscription(int64_t sampleRate,
                                 const std::string& language) override {
+        if (sampleRate <= 0) {
+            throw std::runtime_error(
+                "Invalid live transcription sample rate (must be > 0)");
+        }
         std::lock_guard<std::mutex> lock(_mutex);
         if (!_modelLoaded.load()) {
             throw std::runtime_error("No model loaded — call loadModel() first");
@@ -798,7 +802,10 @@ public:
         _liveSampleRate = (int)sampleRate;
         _liveLanguage = language;
         _liveSamples.clear();
-        _liveFinalized.clear();
+        {
+            std::lock_guard<std::mutex> finalizedLock(_finalizedMutex);
+            _liveFinalized.clear();
+        }
         _liveBaseMs = 0;
         _liveEmittedUpToMs = 0;
         _liveNewData = false;
@@ -819,10 +826,12 @@ public:
         // holding _mutex (it just waits to acquire the lock we hold).
         if (engine.hasStreaming() && handle) {
             _liveStreamingEngine = true;
-            const int feedRate = 16000; // stream_feed always receives 16 kHz float32
+            // The worker resamples incoming capture-rate PCM to 16 kHz before
+            // handing it to stream_feed (which itself expects 16 kHz float32).
+            const int inputRate = _liveSampleRate;
             _liveWorker = std::thread(
-                [this, engine, handle, feedRate, language]() mutable {
-                    liveStreamWorkerLoop(engine, handle, feedRate, language);
+                [this, engine, handle, inputRate, language]() mutable {
+                    liveStreamWorkerLoop(engine, handle, inputRate, language);
                 });
         } else {
             _liveWorker = std::thread(&VaniSpeechImpl::liveWorkerLoop, this);
@@ -831,10 +840,14 @@ public:
 
     void feedAudio(const uint8_t* pcm, size_t pcm_length) override {
         if (!_transcribing.load()) return;
+        if (pcm == nullptr || pcm_length < 2) return;
         const int16_t* in = (const int16_t*)pcm;
         const size_t n = pcm_length / 2;
         {
             std::lock_guard<std::mutex> lock(_mutex);
+            // A stopping session or failed stream_begin leaves cleanup to
+            // stopLiveTranscription; don't keep growing the buffer meanwhile.
+            if (_liveStopping || !_liveStreamError.empty()) return;
             // Copy the borrowed PCM (only valid for this call) and wake the
             // worker. This is the ONLY work done on the caller's thread.
             _liveSamples.insert(_liveSamples.end(), in, in + n);
@@ -846,55 +859,47 @@ public:
 
     void stopLiveTranscription(NitroError* _nitro_err,
                                int64_t dartPort) override {
-        if (!_transcribing.load()) {
+        bool noSession = false;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (!_transcribing.load()) {
+                noSession = true;
+            } else if (_liveStopping) {
+                // Coalesce concurrent stops: wait for the in-flight flush and
+                // return an empty transcript to the late caller. The caller
+                // that initiated the stop still receives the finalized result.
+                std::thread([this, dartPort] {
+                    {
+                        std::unique_lock<std::mutex> waitLock(_mutex);
+                        _liveStoppedCv.wait(waitLock,
+                                            [this] { return !_liveStopping; });
+                    }
+                    Transcript t{};
+                    postRecord(dartPort, t.toNativeBuffer());
+                }).detach();
+                return;
+            } else {
+                _liveStopping = true;
+                _liveStop.store(true);
+            }
+        }
+        if (noSession) {
             Transcript t{}; // no active session — empty, zero-initialized
             postRecord(dartPort, t.toNativeBuffer());
             return;
         }
         // Signal the worker to exit; do the join + final flush on a detached
         // thread so the calling isolate is never blocked by inference/join.
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _liveStop.store(true);
-        }
         _liveCv.notify_all();
         std::thread([this, dartPort, _nitro_err] {
-            joinWorkerOnce();
-
-            bool streaming = false;
-            std::string streamError;
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
-                streaming = _liveStreamingEngine;
-                streamError = _liveStreamError;
-            }
-            if (streaming) {
-                if (!streamError.empty()) {
-                    {
-                        std::lock_guard<std::mutex> lock(_mutex);
-                        _liveSamples.clear();
-                        _liveFinalized.clear();
-                        _liveBaseMs = 0;
-                        _liveEmittedUpToMs = 0;
-                        _liveNewData = false;
-                        _liveStop.store(false);
-                        _liveStreamingEngine = false;
-                        _liveStreamError.clear();
-                        _liveTotalSamples = 0;
-                        _transcribing.store(false);
-                    }
-                    fillError(_nitro_err, "ModelError", streamError);
-                    postNull(dartPort);
-                    return;
-                }
-                std::vector<TranscriptSegment> finalized;
-                int rate = 16000;
-                size_t totalSamples = 0;
+            auto resetLiveState = [this] {
                 {
                     std::lock_guard<std::mutex> lock(_mutex);
-                    finalized.swap(_liveFinalized);
-                    rate = _liveSampleRate;
-                    totalSamples = _liveTotalSamples;
+                    {
+                        std::lock_guard<std::mutex> finalizedLock(
+                            _finalizedMutex);
+                        _liveFinalized.clear();
+                    }
                     _liveSamples.clear();
                     _liveBaseMs = 0;
                     _liveEmittedUpToMs = 0;
@@ -904,6 +909,44 @@ public:
                     _liveStreamError.clear();
                     _liveTotalSamples = 0;
                     _transcribing.store(false);
+                    _liveStopping = false;
+                }
+                _liveStoppedCv.notify_all();
+            };
+
+            joinWorkerOnce();
+
+            bool streaming = false;
+            std::string streamError;
+            std::vector<int16_t> samples;
+            int rate = 16000;
+            int64_t base = 0;
+            int64_t emittedUpTo = 0;
+            size_t totalSamples = 0;
+            std::string lang;
+            std::vector<TranscriptSegment> finalized;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                streaming = _liveStreamingEngine;
+                streamError = _liveStreamError;
+                rate = _liveSampleRate;
+                _liveSamples.swap(samples);
+                base = _liveBaseMs;
+                emittedUpTo = _liveEmittedUpToMs;
+                totalSamples = _liveTotalSamples;
+                lang = _liveLanguage;
+            }
+            {
+                std::lock_guard<std::mutex> finalizedLock(_finalizedMutex);
+                finalized.swap(_liveFinalized);
+            }
+
+            if (streaming) {
+                if (!streamError.empty()) {
+                    resetLiveState();
+                    fillError(_nitro_err, "ModelError", streamError);
+                    postNull(dartPort);
+                    return;
                 }
                 Transcript t;
                 std::string full;
@@ -915,29 +958,19 @@ public:
                 t.fullText = full;
                 t.durationMs =
                     rate > 0 ? (int64_t)totalSamples * 1000 / rate : 0;
+                resetLiveState();
                 postRecord(dartPort, t.toNativeBuffer());
                 return;
             }
 
-            std::vector<int16_t> samples;
-            int rate;
-            int64_t base, emittedUpTo;
-            std::string lang;
-            std::vector<TranscriptSegment> finalized;
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
-                samples.swap(_liveSamples);
-                rate = _liveSampleRate;
-                base = _liveBaseMs;
-                emittedUpTo = _liveEmittedUpToMs;
-                lang = _liveLanguage;
-                finalized.swap(_liveFinalized);
-            }
             const int64_t totalMs =
-                base + (rate > 0 ? (int64_t)samples.size() * 1000 / rate : 0);
+                base + (rate > 0
+                            ? (int64_t)samples.size() * 1000 / rate
+                            : 0);
 
             // Finalize any trailing (in-progress) utterance left in the buffer.
-            const auto utterances = segment(samples.data(), samples.size(), rate);
+            const auto utterances =
+                segment(samples.data(), samples.size(), rate);
             for (const auto& u : utterances) {
                 const int64_t absEnd = base + u.endMs;
                 if (absEnd <= emittedUpTo) continue;
@@ -960,19 +993,7 @@ public:
             }
             t.fullText = full;
             t.durationMs = totalMs;
-
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
-                _liveSamples.clear();
-                _liveFinalized.clear();
-                _liveBaseMs = 0;
-                _liveEmittedUpToMs = 0;
-                _liveStop.store(false);
-                _liveStreamingEngine = false;
-                _liveStreamError.clear();
-                _liveTotalSamples = 0;
-                _transcribing.store(false);
-            }
+            resetLiveState();
             postRecord(dartPort, t.toNativeBuffer());
         }).detach();
     }
@@ -1065,33 +1086,40 @@ private:
         seg.endMs = endMs;
         seg.confidence = confidence;
         seg.isFinal = isFinal != 0;
-        const auto now = std::chrono::steady_clock::now();
-        seg.inferenceMs =
+        const auto nowMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(
-                now - _liveFeedStartedAt)
+                std::chrono::steady_clock::now().time_since_epoch())
                 .count();
+        const int64_t startedMs =
+            _liveFeedStartedEpochMs.load(std::memory_order_relaxed);
+        seg.inferenceMs = startedMs > 0 ? (nowMs - startedMs) : 0;
         if (seg.inferenceMs < 0) seg.inferenceMs = 0;
         if (seg.isFinal) {
-            std::lock_guard<std::mutex> lock(_mutex);
+            std::lock_guard<std::mutex> lock(_finalizedMutex);
             _liveFinalized.push_back(seg);
         }
         emit_liveSegments(seg.toNativeBuffer());
     }
 
-    // Dedicated worker for ABI-2 streaming engines: consumes raw 16 kHz PCM
-    // chunks fed by feedAudio(), calls stream_feed(), and lets the engine emit
-    // partial/final segment updates through onStreamUpdate(). On stop it calls
-    // stream_finish() to flush the active trailing segment before freeing the
-    // stream. Engine calls are serialized with one-shot transcribe() by
-    // _engineMutex (never held while waiting on _liveCv or inside callbacks
-    // that re-enter handleStreamUpdate -> _mutex).
+    // Dedicated worker for ABI-2 streaming engines: consumes raw capture-rate
+    // PCM chunks fed by feedAudio(), resamples them to 16 kHz, calls
+    // stream_feed(), and lets the engine emit partial/final segment updates
+    // through onStreamUpdate(). On stop it calls stream_finish() to flush the
+    // active trailing segment before freeing the stream. Engine calls are
+    // serialized with one-shot transcribe() by _engineMutex (never held while
+    // waiting on _liveCv or inside callbacks that re-enter handleStreamUpdate
+    // -> _mutex).
     void liveStreamWorkerLoop(RegisteredEngine engine, void* modelHandle,
                               int sampleRate, std::string language) {
         void* stream = nullptr;
         char* beginError = nullptr;
         {
             std::lock_guard<std::mutex> lock(_engineMutex);
-            _liveFeedStartedAt = std::chrono::steady_clock::now();
+            _liveFeedStartedEpochMs.store(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count(),
+                std::memory_order_relaxed);
             stream = engine.stream_begin(modelHandle, sampleRate, language.c_str(),
                                          &VaniSpeechImpl::onStreamUpdate, this,
                                          &beginError);
@@ -1123,14 +1151,23 @@ private:
                     resampleTo16k(chunk.data(), chunk.size(), sampleRate);
                 if (!pcm.empty()) {
                     std::lock_guard<std::mutex> lock(_engineMutex);
-                    _liveFeedStartedAt = std::chrono::steady_clock::now();
+                    _liveFeedStartedEpochMs.store(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now()
+                                .time_since_epoch())
+                            .count(),
+                        std::memory_order_relaxed);
                     engine.stream_feed(stream, pcm.data(), pcm.size());
                 }
             }
         }
         {
             std::lock_guard<std::mutex> lock(_engineMutex);
-            _liveFeedStartedAt = std::chrono::steady_clock::now();
+            _liveFeedStartedEpochMs.store(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count(),
+                std::memory_order_relaxed);
             engine.stream_finish(stream);
         }
         {
@@ -1192,8 +1229,11 @@ private:
                 // The last utterance is "trailing" (in progress) only if it runs
                 // up to the buffer tail; anything before it is followed by
                 // silence and is complete.
+                // A trailing utterance may be followed by up to mergeGapMs of
+                // silence before segment() considers it complete; don't chop it
+                // on a brief inter-syllable pause.
                 const bool trailing =
-                    (k + 1 == utterances.size()) && (u.endMs >= tailMs - 40);
+                    (k + 1 == utterances.size()) && (u.endMs > tailMs - 300);
                 const bool finalize =
                     !trailing || (u.endMs - u.startMs >= maxUtteranceMs);
                 const int64_t absStart = base + u.startMs;
@@ -1209,7 +1249,11 @@ private:
                     if (speech) emit_liveSegments(seg.toNativeBuffer());
                     {
                         std::lock_guard<std::mutex> lock(_mutex);
-                        if (speech) _liveFinalized.push_back(seg);
+                        if (speech) {
+                            std::lock_guard<std::mutex> finalizedLock(
+                                _finalizedMutex);
+                            _liveFinalized.push_back(seg);
+                        }
                         _liveEmittedUpToMs = absEnd;
                     }
                     emittedUpTo = absEnd;
@@ -1244,6 +1288,7 @@ private:
 
     mutable std::mutex _mutex;
     mutable std::mutex _engineMutex; // guards active engine handle + calls
+    mutable std::mutex _finalizedMutex; // guards _liveFinalized only
     std::atomic<bool> _modelLoaded{false};
     std::atomic<bool> _transcribing{false};
     RegisteredEngine _activeEngine;
@@ -1259,6 +1304,8 @@ private:
     int64_t _liveBaseMs = 0;        // ms dropped before _liveSamples[0]
     int64_t _liveEmittedUpToMs = 0; // absolute end ms of the last final segment
     std::condition_variable _liveCv;
+    std::condition_variable _liveStoppedCv;
+    bool _liveStopping = false;
     std::thread _liveWorker;
     std::mutex _joinMutex; // serializes joinWorkerOnce()
     bool _liveNewData = false;
@@ -1266,8 +1313,9 @@ private:
     bool _liveStreamingEngine = false;
     std::string _liveStreamError;
     size_t _liveTotalSamples = 0;
-    // Worker-thread only (read in onStreamUpdate on the same thread).
-    std::chrono::steady_clock::time_point _liveFeedStartedAt{};
+    // Monotonic timestamp (ms since steady_clock epoch) of the latest
+    // stream_begin / stream_feed / stream_finish call.
+    std::atomic<int64_t> _liveFeedStartedEpochMs{0};
 };
 
 } // namespace

@@ -111,9 +111,10 @@ ThemeData _buildTheme(Brightness brightness) {
         brightness: brightness,
       ).copyWith(
         primary: tokens.dataPrimary,
-        onPrimary: Colors.white,
+        onPrimary: isDark ? const Color(0xFF0F1520) : Colors.white,
         secondary: tokens.dataSecondary,
-        onSecondary: Colors.white,
+        onSecondary: isDark ? const Color(0xFF0F1520) : Colors.white,
+        onError: isDark ? const Color(0xFF2A0A0A) : Colors.white,
         surface: surface,
         onSurface: onSurface,
         onSurfaceVariant: onSurfaceVariant,

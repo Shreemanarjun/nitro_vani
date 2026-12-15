@@ -44,16 +44,23 @@ class _TranscriptViewState extends State<TranscriptView> {
   @override
   void didUpdateWidget(TranscriptView old) {
     super.didUpdateWidget(old);
-    // Keep the newest utterance in view as segments arrive.
-    if (widget.segments.length != old.segments.length ||
-        widget.partial?.text != old.partial?.text) {
+    // Keep the newest utterance in view when near the bottom, without fighting
+    // manual scrollback or restarting animations on high-rate partial updates.
+    final countChanged = widget.segments.length != old.segments.length;
+    final partialChanged = widget.partial?.text != old.partial?.text;
+    if (countChanged || partialChanged) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) {
+        if (!_scroll.hasClients) return;
+        final pos = _scroll.position;
+        if (pos.maxScrollExtent - pos.pixels >= 120) return;
+        if (countChanged) {
           _scroll.animateTo(
-            _scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200),
+            pos.maxScrollExtent,
+            duration: const Duration(milliseconds: 120),
             curve: Curves.easeOut,
           );
+        } else {
+          _scroll.jumpTo(pos.maxScrollExtent);
         }
       });
     }
@@ -512,11 +519,17 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
 
   final VaniController ctrl;
 
-  /// Handles a tap on a text hyperlink (`vani://chunk/<startMs>`): plays that
-  /// chunk inline. Tapping another link supersedes the current playback (the
-  /// controller moves the playhead), so only one chunk ever plays at a time.
+  /// Handles a tap on a text hyperlink (`vani://chunk/<startMs>/<endMs>`):
+  /// plays that chunk inline. Tapping another link supersedes the current
+  /// playback (the controller moves the playhead), so only one plays at once.
   void _handleChunkTap(BuildContext context, String url) {
-    final startMs = int.tryParse(url.split('/').last) ?? 0;
+    final uri = Uri.tryParse(url);
+    final parts = uri?.pathSegments ?? const <String>[];
+    final startMs =
+        (parts.isNotEmpty ? int.tryParse(parts[0]) : null) ??
+        int.tryParse(url.split('/').last) ??
+        0;
+    final endMs = parts.length >= 2 ? int.tryParse(parts[1]) : null;
     if (ctrl.isCapturing.value) {
       _toast(context, 'Stop recording, then tap the text to play that part');
       return;
@@ -528,7 +541,7 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
       return;
     }
     for (final s in ctrl.transcriptSegments.value) {
-      if (s.startMs == startMs) {
+      if (s.startMs == startMs && (endMs == null || s.endMs == endMs)) {
         ctrl.playChunk(s.startMs, s.endMs);
         return;
       }
@@ -693,6 +706,7 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
   // Shared with the Scrollbar so it always has a ScrollPosition attached.
   final _scroll = ScrollController();
   int _lastCount = 0;
+  String _lastPartial = '';
 
   @override
   void dispose() {
@@ -700,14 +714,19 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
     super.dispose();
   }
 
-  void _autoScroll() {
+  void _autoScroll({required bool animate}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
+      if (!_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.maxScrollExtent - pos.pixels >= 120) return;
+      if (animate) {
         _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
+          pos.maxScrollExtent,
+          duration: const Duration(milliseconds: 120),
           curve: Curves.easeOut,
         );
+      } else {
+        _scroll.jumpTo(pos.maxScrollExtent);
       }
     });
   }
@@ -738,22 +757,15 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
               final segs = widget.ctrl.transcriptSegments.value;
               if (segs.length != _lastCount) {
                 _lastCount = segs.length;
-                _autoScroll();
+                _autoScroll(animate: true);
               }
-              if (segs.isEmpty) {
-                return _MarkdownEmptyState(
-                  referenceMode:
-                      !widget.ctrl.modelLoaded.value ||
-                      widget.ctrl.activeModelId.value == 'reference' ||
-                      widget.ctrl.activeEngine.value == 'reference',
-                );
-              }
+              if (segs.isEmpty) return const SizedBox.shrink();
               final buffer = StringBuffer();
               for (final s in segs) {
                 final t = s.text.trim();
                 if (t.isEmpty) continue;
                 buffer.write(
-                  '[${_escapeTextf(t)}](vani://chunk/${s.startMs}) ',
+                  '[${_escapeTextf(t)}](vani://chunk/${s.startMs}/${s.endMs}) ',
                 );
               }
               return TextfOptions(
@@ -771,12 +783,26 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
             // PARTIAL — its own render node, so an update re-lays-out only this
             // one line rather than the whole finals paragraph.
             Watch((context) {
+              final segs = widget.ctrl.transcriptSegments.value;
               final partial = _visiblePartial(widget.ctrl.partialSegment.value);
-              if (partial == null) return const SizedBox.shrink();
+              final partialText = partial?.text.trim() ?? '';
+              if (partialText != _lastPartial) {
+                _lastPartial = partialText;
+                if (partialText.isNotEmpty) _autoScroll(animate: false);
+              }
+              if (partial == null) {
+                if (segs.isNotEmpty) return const SizedBox.shrink();
+                return _MarkdownEmptyState(
+                  referenceMode:
+                      !widget.ctrl.modelLoaded.value ||
+                      widget.ctrl.activeModelId.value == 'reference' ||
+                      widget.ctrl.activeEngine.value == 'reference',
+                );
+              }
               return Padding(
-                padding: const EdgeInsets.only(top: 6),
+                padding: EdgeInsets.only(top: segs.isEmpty ? 0 : 6),
                 child: Textf(
-                  '*${_escapeTextf(partial.text.trim())}…*',
+                  '*${_escapeTextf(partialText)}…*',
                   style: baseStyle.copyWith(color: scheme.onSurfaceVariant),
                 ),
               );
@@ -815,15 +841,17 @@ class _NowPlayingBar extends StatelessWidget {
     return Watch((context) {
       final startMs = ctrl.playingChunkStart.value;
       if (startMs == null) return const SizedBox.shrink();
+      final playingEndMs = ctrl.playingChunkEndMs;
       plugin.TranscriptSegment? seg;
       for (final s in ctrl.transcriptSegments.value) {
-        if (s.startMs == startMs) {
+        if (s.startMs == startMs &&
+            (playingEndMs == null || s.endMs == playingEndMs)) {
           seg = s;
           break;
         }
       }
-      if (seg == null) return const SizedBox.shrink();
-      final endMs = seg.endMs;
+      final endMs = seg?.endMs ?? playingEndMs;
+      if (endMs == null) return const SizedBox.shrink();
       final spanMs = (endMs - startMs).clamp(1, 1 << 30).toInt();
       final pos = ctrl.replayPositionMs.value.clamp(startMs, endMs).toInt();
       final frac = ((pos - startMs) / spanMs).clamp(0.0, 1.0);

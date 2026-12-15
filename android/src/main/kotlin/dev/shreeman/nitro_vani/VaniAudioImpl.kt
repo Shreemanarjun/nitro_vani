@@ -207,6 +207,10 @@ class VaniAudioImpl : HybridVaniAudioSpec {
         }
 
         val readBuffer = ShortArray(minBufferSize / 2)
+        val poolSize = 128
+        val minSlotCapacity = maxOf(minBufferSize, 16384)
+        val bufferPool = arrayOfNulls<ByteBuffer>(poolSize)
+        var nextPoolSlot = 0
         val thread = Thread({
             while (_isCapturing) {
                 synchronized(captureLock) {
@@ -216,13 +220,22 @@ class VaniAudioImpl : HybridVaniAudioSpec {
 
                 val samplesRead = record.read(readBuffer, 0, readBuffer.size)
                 if (samplesRead <= 0) continue // read blocks — no busy spin
+                if (!_isCapturing || _isCapturePaused) continue
+
+                val byteCount = samplesRead * 2
+                var directBuf = bufferPool[nextPoolSlot]
+                if (directBuf == null || directBuf.capacity() < byteCount) {
+                    directBuf = ByteBuffer.allocateDirect(maxOf(byteCount, minSlotCapacity))
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    bufferPool[nextPoolSlot] = directBuf
+                }
+                nextPoolSlot = (nextPoolSlot + 1) % poolSize
 
                 // Direct buffer — GetDirectBufferAddress returns a stable native
-                // pointer for the C++ zero-copy bridge. Dart consumes the chunk
-                // before the next arrives (flow is DROP_OLDEST).
-                val directBuf = ByteBuffer.allocateDirect(samplesRead * 2)
-                    .order(ByteOrder.LITTLE_ENDIAN)
+                // pointer for the C++ zero-copy bridge (poolSize 128 > flow 64).
+                directBuf.clear()
                 directBuf.asShortBuffer().put(readBuffer, 0, samplesRead)
+                directBuf.limit(byteCount)
                 directBuf.rewind()
 
                 _pcmFlow.tryEmit(
@@ -273,14 +286,22 @@ class VaniAudioImpl : HybridVaniAudioSpec {
 
     override fun pauseCapture() {
         synchronized(captureLock) {
-            if (_isCapturing) _isCapturePaused = true
+            if (_isCapturing && !_isCapturePaused) {
+                _isCapturePaused = true
+                // Halt hardware capture immediately so no ring-buffer burst
+                // accumulates while paused.
+                try { audioRecord?.stop() } catch (_: Exception) {}
+            }
         }
     }
 
     override fun resumeCapture() {
         synchronized(captureLock) {
-            _isCapturePaused = false
-            captureLock.notifyAll()
+            if (_isCapturing && _isCapturePaused) {
+                _isCapturePaused = false
+                try { audioRecord?.startRecording() } catch (_: Exception) {}
+                captureLock.notifyAll()
+            }
         }
     }
 

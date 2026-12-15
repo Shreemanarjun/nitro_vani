@@ -19,9 +19,11 @@ import CoreAudio
 /// no per-chunk release callback, so the pool bounds memory while giving Dart
 /// consumers seconds to read a chunk before its slot is reused.
 final class ChunkBufferPool {
-    private static let slotCount = 64
+    private static let slotCount = 128
+    private static let minSlotCapacity = 16384
     private var slots: [(pointer: UnsafeMutablePointer<UInt8>?, capacity: Int)] =
         Array(repeating: (nil, 0), count: ChunkBufferPool.slotCount)
+    private var retiredPointers: [UnsafeMutablePointer<UInt8>] = []
     private var nextSlot = 0
     private let lock = NSLock()
 
@@ -31,14 +33,23 @@ final class ChunkBufferPool {
         let index = nextSlot % ChunkBufferPool.slotCount
         nextSlot += 1
         if slots[index].capacity < bytes {
-            slots[index].pointer?.deallocate()
-            slots[index] = (UnsafeMutablePointer<UInt8>.allocate(capacity: bytes), bytes)
+            if let old = slots[index].pointer {
+                // Keep old allocations alive until pool teardown so an
+                // older zero-copy Data/Uint8List view never hits UAF on growth.
+                retiredPointers.append(old)
+            }
+            let allocBytes = max(bytes, ChunkBufferPool.minSlotCapacity)
+            slots[index] = (
+                UnsafeMutablePointer<UInt8>.allocate(capacity: allocBytes),
+                allocBytes
+            )
         }
         return slots[index].pointer!
     }
 
     deinit {
         for slot in slots { slot.pointer?.deallocate() }
+        for old in retiredPointers { old.deallocate() }
     }
 }
 

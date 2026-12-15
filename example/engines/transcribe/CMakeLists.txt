@@ -15,8 +15,14 @@ set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-option(VANI_TRANSCRIBE_METAL "Enable transcribe.cpp Metal backend" OFF)
-set(TRANSCRIBE_METAL ${VANI_TRANSCRIBE_METAL} CACHE BOOL "" FORCE)
+# Keep transcribe.cpp's platform default (Metal on Apple Silicon, CPU
+# elsewhere) unless the caller explicitly overrides VANI_TRANSCRIBE_METAL.
+if(DEFINED VANI_TRANSCRIBE_METAL AND NOT VANI_TRANSCRIBE_METAL STREQUAL "")
+  set(TRANSCRIBE_METAL ${VANI_TRANSCRIBE_METAL} CACHE BOOL "" FORCE)
+endif()
+# Embed Metal shaders into the plug-in dylib so it stays a single standalone
+# artifact (no sidecar .metallib to locate at runtime).
+set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
 set(TRANSCRIBE_X86_CONSERVATIVE ON CACHE BOOL "" FORCE)
 
 add_subdirectory("${TRANSCRIBE_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/transcribe_cpp")

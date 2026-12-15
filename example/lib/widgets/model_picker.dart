@@ -255,7 +255,11 @@ class ModelPicker extends StatelessWidget {
           final active = ctrl.activeModelId.value;
           final downloadingId = ctrl.downloadingModelId.value;
           final progress = ctrl.modelDownloadProgress.value;
-          final busy = ctrl.isCapturing.value;
+          final switchingId = ctrl.switchingModelId.value;
+          final busy =
+              ctrl.isCapturing.value ||
+              ctrl.isLoading.value ||
+              switchingId != null;
           return Column(
             children: [
               for (final m in models)
@@ -264,6 +268,7 @@ class ModelPicker extends StatelessWidget {
                   isActive: active == m.id,
                   isInstalled: installed.contains(m.id),
                   isDownloading: downloadingId == m.id,
+                  isSwitching: switchingId == m.id,
                   progress: downloadingId == m.id ? progress : null,
                   disabled: busy || (downloadingId != null),
                   onUse: () => ctrl.useModel(m),
@@ -298,7 +303,10 @@ class ModelPicker extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         Watch((context) {
-          final busy = ctrl.isCapturing.value;
+          final busy =
+              ctrl.isCapturing.value ||
+              ctrl.isLoading.value ||
+              ctrl.switchingModelId.value != null;
           return Wrap(
             spacing: 10,
             runSpacing: 8,
@@ -333,6 +341,7 @@ class _ActiveModelSummary extends StatelessWidget {
     return Watch((context) {
       final loaded = ctrl.modelLoaded.value;
       final engine = ctrl.activeEngine.value;
+      final switching = ctrl.switchingModelLabel.value;
       return Container(
         padding: const EdgeInsets.all(13),
         decoration: BoxDecoration(
@@ -349,19 +358,32 @@ class _ActiveModelSummary extends StatelessWidget {
         ),
         child: Row(
           children: [
-            IconTile(
-              icon: loaded ? Icons.check_circle : Icons.hourglass_top,
-              color: loaded ? tokens.dataPrimary : tokens.statusWarning,
-              size: 36,
-              filled: loaded,
-            ),
+            if (switching != null)
+              SizedBox(
+                width: 36,
+                height: 36,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    color: tokens.dataPrimary,
+                  ),
+                ),
+              )
+            else
+              IconTile(
+                icon: loaded ? Icons.check_circle : Icons.hourglass_top,
+                color: loaded ? tokens.dataPrimary : tokens.statusWarning,
+                size: 36,
+                filled: loaded,
+              ),
             const SizedBox(width: 11),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'ACTIVE MODEL',
+                    switching != null ? 'SWITCHING MODEL' : 'ACTIVE MODEL',
                     style: TextStyle(
                       fontSize: 9,
                       fontWeight: FontWeight.w800,
@@ -371,7 +393,11 @@ class _ActiveModelSummary extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    loaded ? ctrl.modelKind.value : 'Loading model…',
+                    switching != null
+                        ? 'Switching to $switching…'
+                        : loaded
+                        ? ctrl.modelKind.value
+                        : 'Loading model…',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -379,7 +405,7 @@ class _ActiveModelSummary extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (engine.isNotEmpty) ...[
+                  if (switching == null && engine.isNotEmpty) ...[
                     const SizedBox(height: 1),
                     Text(
                       'Engine · $engine',
@@ -405,6 +431,7 @@ class _ModelRow extends StatelessWidget {
     required this.isActive,
     required this.isInstalled,
     required this.isDownloading,
+    required this.isSwitching,
     required this.progress,
     required this.disabled,
     required this.onUse,
@@ -415,6 +442,7 @@ class _ModelRow extends StatelessWidget {
   final bool isActive;
   final bool isInstalled;
   final bool isDownloading;
+  final bool isSwitching;
   final double? progress;
   final bool disabled;
   final VoidCallback onUse;
@@ -459,13 +487,26 @@ class _ModelRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                IconTile(
-                  icon: statusIcon,
-                  color: statusColor,
-                  size: 36,
-                  iconSize: 18,
-                  filled: isActive,
-                ),
+                if (isSwitching)
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: tokens.dataPrimary,
+                      ),
+                    ),
+                  )
+                else
+                  IconTile(
+                    icon: statusIcon,
+                    color: statusColor,
+                    size: 36,
+                    iconSize: 18,
+                    filled: isActive,
+                  ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -518,7 +559,16 @@ class _ModelRow extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 5),
-                      if (isDownloading)
+                      if (isSwitching)
+                        Text(
+                          'switching…',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: tokens.dataPrimary,
+                          ),
+                        )
+                      else if (isDownloading)
                         Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: Row(

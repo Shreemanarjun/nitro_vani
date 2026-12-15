@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:nitro/nitro.dart' hide Size;
 import 'package:signals_flutter/signals_flutter.dart';
 
@@ -11,8 +12,13 @@ import 'widgets/player_card.dart';
 import 'widgets/recorder_card.dart';
 import 'widgets/transcript_view.dart';
 
+SemanticsHandle? _semanticsHandle;
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Keep the Flutter semantics tree available to desktop accessibility
+  // clients (VoiceOver, UI automation) for the lifetime of the app.
+  _semanticsHandle ??= SemanticsBinding.instance.ensureSemantics();
   SignalsObserver.instance = null;
   NitroConfig.instance
     ..debugMode = true
@@ -339,10 +345,14 @@ class _ModelQuickChip extends StatelessWidget {
       final loaded = ctrl.modelLoaded.value;
       final kind = ctrl.modelKind.value;
       final engine = ctrl.activeEngine.value;
-      final busy = ctrl.isCapturing.value;
+      final switching = ctrl.switchingModelLabel.value;
+      final busy =
+          ctrl.isCapturing.value || ctrl.isLoading.value || switching != null;
       return Tooltip(
-        message: busy
-            ? 'Stop recording to change models'
+        message: switching != null
+            ? 'Switching model…'
+            : busy
+            ? 'Finish the current recording or operation before changing models'
             : 'Open model library',
         child: Material(
           color: Colors.transparent,
@@ -362,15 +372,29 @@ class _ModelQuickChip extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    loaded ? Icons.auto_awesome : Icons.hourglass_top,
-                    size: 16,
-                    color: loaded ? scheme.primary : tokens.statusWarning,
-                  ),
+                  if (switching != null)
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.1,
+                        color: scheme.primary,
+                      ),
+                    )
+                  else
+                    Icon(
+                      loaded ? Icons.auto_awesome : Icons.hourglass_top,
+                      size: 16,
+                      color: loaded ? scheme.primary : tokens.statusWarning,
+                    ),
                   const SizedBox(width: 7),
                   Flexible(
                     child: Text(
-                      loaded ? kind : 'Loading model…',
+                      switching != null
+                          ? 'Switching to $switching…'
+                          : loaded
+                          ? kind
+                          : 'Loading model…',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -428,12 +452,15 @@ class _HeaderStatusChip extends StatelessWidget {
       final recording = ctrl.isCapturing.value;
       final paused = ctrl.isCapturePaused.value;
       final replaying = ctrl.isReplaying.value;
+      final switching = ctrl.switchingModelLabel.value;
       final label = recording
           ? paused
                 ? 'Paused'
                 : 'Live'
           : replaying
           ? 'Playback'
+          : switching != null
+          ? 'Switching'
           : 'Ready';
       final color = recording
           ? paused
@@ -441,11 +468,15 @@ class _HeaderStatusChip extends StatelessWidget {
                 : context.vani.statusCritical
           : replaying
           ? context.vani.statusGood
+          : switching != null
+          ? scheme.primary
           : scheme.onSurfaceVariant;
       final icon = recording
           ? (paused ? Icons.pause_circle : Icons.fiber_manual_record)
           : replaying
           ? Icons.play_circle
+          : switching != null
+          ? Icons.sync
           : Icons.check_circle;
       return StudioPill(icon: icon, label: label, color: color);
     });
@@ -465,14 +496,58 @@ class _StatusBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     return Watch((context) {
       final loading = ctrl.isLoading.value;
+      final switching = ctrl.switchingModelLabel.value;
       final err = ctrl.error.value;
-      if (err == null && !loading) return const SizedBox.shrink();
+      if (err == null && !loading && switching == null) {
+        return const SizedBox.shrink();
+      }
+      final scheme = Theme.of(context).colorScheme;
       return Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (err != null) ErrorBanner(message: err),
+            if (switching != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.22),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        'Switching to $switching…',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (loading)
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),

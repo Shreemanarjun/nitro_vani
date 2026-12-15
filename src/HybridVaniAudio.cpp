@@ -52,10 +52,12 @@ void fillError(NitroError* err, const char* name, const std::string& message) {
 
 class ChunkPool {
 public:
-    static constexpr size_t kPoolSlots = 64;
+    static constexpr size_t kPoolSlots = 128;
+    static constexpr size_t kMinSlotCapacity = 16384;
 
     ~ChunkPool() {
         for (Slot& s : _slots) std::free(s.data);
+        for (uint8_t* p : _retired) std::free(p);
     }
 
     uint8_t* acquire(size_t bytes) {
@@ -63,10 +65,17 @@ public:
         std::lock_guard<std::mutex> lock(_mutex);
         Slot& s = _slots[slot];
         if (s.capacity < bytes) {
-            uint8_t* grown = (uint8_t*)std::realloc(s.data, bytes);
-            if (!grown) return nullptr;
-            s.data = grown;
-            s.capacity = bytes;
+            const size_t allocBytes =
+                bytes > kMinSlotCapacity ? bytes : kMinSlotCapacity;
+            auto* fresh = static_cast<uint8_t*>(std::malloc(allocBytes));
+            if (!fresh) return nullptr;
+            if (s.data) {
+                // Keep superseded buffer alive until pool teardown so older
+                // zero-copy Dart views never hit UAF on slot growth.
+                _retired.push_back(s.data);
+            }
+            s.data = fresh;
+            s.capacity = allocBytes;
         }
         return s.data;
     }
@@ -77,6 +86,7 @@ private:
         size_t capacity = 0;
     };
     Slot _slots[kPoolSlots];
+    std::vector<uint8_t*> _retired;
     std::mutex _mutex;
     std::atomic<size_t> _next{0};
 };

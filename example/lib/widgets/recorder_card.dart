@@ -187,6 +187,9 @@ class RecorderCard extends StatelessWidget {
               final chunks = ctrl.pcmChunksReceived.value;
 
               if (!capturing) {
+                final busy =
+                    ctrl.isLoading.value ||
+                    ctrl.switchingModelLabel.value != null;
                 final granted =
                     ctrl.permissionStatus.value ==
                     plugin.MicPermissionStatus.granted;
@@ -206,7 +209,7 @@ class RecorderCard extends StatelessWidget {
                     SizedBox(
                       height: 52,
                       child: FilledButton.icon(
-                        onPressed: ctrl.startCapture,
+                        onPressed: busy ? null : ctrl.startCapture,
                         icon: const Icon(Icons.fiber_manual_record, size: 18),
                         label: const Text(
                           'Start Capture',
@@ -411,6 +414,8 @@ class _ModelPanel extends StatelessWidget {
       final ready = ctrl.modelLoaded.value;
       final downloading = ctrl.modelDownloadProgress.value;
       final capturing = ctrl.isCapturing.value;
+      final switching = ctrl.switchingModelLabel.value;
+      final busy = capturing || ctrl.isLoading.value || switching != null;
       final engine = ctrl.activeEngine.value;
       return Container(
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 10),
@@ -426,11 +431,24 @@ class _ModelPanel extends StatelessWidget {
           children: [
             Row(
               children: [
-                IconTile(
-                  icon: ready ? Icons.auto_awesome : Icons.hourglass_top,
-                  color: ready ? scheme.primary : tokens.statusWarning,
-                  size: 34,
-                ),
+                if (switching != null)
+                  SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  )
+                else
+                  IconTile(
+                    icon: ready ? Icons.auto_awesome : Icons.hourglass_top,
+                    color: ready ? scheme.primary : tokens.statusWarning,
+                    size: 34,
+                  ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -447,7 +465,11 @@ class _ModelPanel extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        ready ? ctrl.modelKind.value : 'Loading model…',
+                        switching != null
+                            ? 'Switching to $switching…'
+                            : ready
+                            ? ctrl.modelKind.value
+                            : 'Loading model…',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -456,7 +478,7 @@ class _ModelPanel extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (ready && engine.isNotEmpty)
+                      if (switching == null && ready && engine.isNotEmpty)
                         Text(
                           'Engine · $engine',
                           style: TextStyle(
@@ -468,9 +490,7 @@ class _ModelPanel extends StatelessWidget {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: capturing
-                      ? null
-                      : () => showModelPicker(context, ctrl),
+                  onPressed: busy ? null : () => showModelPicker(context, ctrl),
                   icon: const Icon(Icons.tune, size: 15),
                   label: const Text('Models', style: TextStyle(fontSize: 12)),
                   style: TextButton.styleFrom(

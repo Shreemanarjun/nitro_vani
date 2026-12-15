@@ -17,11 +17,16 @@
 
 #include "transcribe.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <new>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -46,14 +51,101 @@ struct TranscribeModel {
     size_t totalFrames = 0;
 };
 
+void freeTranscribeModel(TranscribeModel* model) {
+    if (!model) return;
+    if (model->session) transcribe_session_free(model->session);
+    delete model;
+}
+
+// The host keeps its VaniSpeech engine singleton alive until process exit, so
+// an active model may still be loaded when the app quits. Free any remaining
+// transcribe sessions via atexit before ggml's static Metal teardown runs;
+// otherwise ggml aborts because residency-set buffers were not released.
+struct LiveModelRegistry {
+    std::mutex mutex;
+    std::unordered_set<TranscribeModel*> models;
+};
+
+LiveModelRegistry& liveModels() {
+    // Intentionally immortal: safe during static/atexit teardown ordering.
+    static LiveModelRegistry* registry = new LiveModelRegistry();
+    return *registry;
+}
+
+void cleanupLiveModelsAtExit() {
+    std::vector<TranscribeModel*> remaining;
+    {
+        auto& registry = liveModels();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        remaining.assign(registry.models.begin(), registry.models.end());
+        registry.models.clear();
+    }
+    for (TranscribeModel* model : remaining) freeTranscribeModel(model);
+}
+
 struct TranscribeStream {
     TranscribeModel* model = nullptr;
     VaniSpeechStreamUpdateCallback onUpdate = nullptr;
     void* userData = nullptr;
     size_t totalSamples = 0;
     int32_t lastInputMs = 0;
+    size_t committedOffsetBytes = 0;
+    int64_t segmentStartMs = 0;
+    std::string lastEmittedTentative;
     bool failed = false;
 };
+
+std::string trimSlice(const char* data, size_t len) {
+    if (!data || len == 0) return {};
+    size_t start = 0;
+    while (start < len &&
+           std::isspace(static_cast<unsigned char>(data[start]))) {
+        ++start;
+    }
+    size_t end = len;
+    while (end > start &&
+           std::isspace(static_cast<unsigned char>(data[end - 1]))) {
+        --end;
+    }
+    return std::string(data + start, end - start);
+}
+
+// Finds a UTF-8-safe word/sentence boundary in newly committed bytes so long
+// sessions emit stable incremental final cards without mid-word splits.
+size_t findCommitFlushBoundary(const char* data, size_t offset,
+                               size_t totalBytes) {
+    if (!data || offset >= totalBytes) return offset;
+    constexpr size_t kMaxCommittedChunkBytes = 90;
+
+    // Prefer flushing after sentence-ending punctuation followed by whitespace.
+    size_t sentenceBoundary = offset;
+    for (size_t i = offset; i < totalBytes; ++i) {
+        const char ch = data[i];
+        if (ch == '\n') {
+            sentenceBoundary = i + 1;
+        } else if ((ch == '.' || ch == '?' || ch == '!') &&
+                   i + 1 < totalBytes &&
+                   std::isspace(static_cast<unsigned char>(data[i + 1]))) {
+            size_t end = i + 1;
+            while (end < totalBytes &&
+                   std::isspace(static_cast<unsigned char>(data[end]))) {
+                ++end;
+            }
+            sentenceBoundary = end;
+        }
+    }
+    if (sentenceBoundary > offset) return sentenceBoundary;
+
+    // Fallback: once unemitted committed text exceeds threshold, flush at last space.
+    if (totalBytes - offset >= kMaxCommittedChunkBytes) {
+        for (size_t i = totalBytes; i > offset; --i) {
+            if (std::isspace(static_cast<unsigned char>(data[i - 1]))) {
+                return i;
+            }
+        }
+    }
+    return offset;
+}
 
 void initRunParams(transcribe_run_params* params, const TranscribeModel* model,
                    const std::string& language, std::string& languageStorage) {
@@ -66,17 +158,105 @@ void initRunParams(transcribe_run_params* params, const TranscribeModel* model,
     }
 }
 
-void emitText(TranscribeStream* stream, int64_t endMs, bool isFinal) {
-    if (!stream || !stream->onUpdate) return;
+void emitText(TranscribeStream* stream, int64_t endMs, int64_t committedMs,
+              bool isFinal) {
+    if (!stream || !stream->onUpdate || !stream->model ||
+        !stream->model->session) {
+        return;
+    }
     transcribe_stream_text text;
     transcribe_stream_text_init(&text);
     if (transcribe_stream_get_text(stream->model->session, &text) !=
         TRANSCRIBE_OK) {
         return;
     }
+    const char* committed = text.committed_text ? text.committed_text : "";
+    const size_t committedBytes =
+        text.committed_text ? static_cast<size_t>(text.committed_text_bytes)
+                            : 0;
+    const char* tentative = text.tentative_text ? text.tentative_text : "";
+    const size_t tentativeBytes =
+        text.tentative_text ? static_cast<size_t>(text.tentative_text_bytes)
+                            : 0;
     const char* full = text.full_text ? text.full_text : "";
-    if (*full == '\0' && !isFinal) return;
-    stream->onUpdate(stream->userData, full, 0, endMs, 1.0, isFinal ? 1 : 0);
+    const size_t fullBytes =
+        text.full_text ? static_cast<size_t>(text.full_text_bytes) : 0;
+
+    stream->committedOffsetBytes =
+        std::min(stream->committedOffsetBytes, committedBytes);
+    const int64_t clampedEndMs = std::max(stream->segmentStartMs, endMs);
+    const int64_t committedEndMs =
+        (committedMs > stream->segmentStartMs && committedMs <= clampedEndMs)
+            ? committedMs
+            : clampedEndMs;
+
+    if (isFinal) {
+        if (stream->committedOffsetBytes == 0) {
+            const std::string finalAll =
+                fullBytes > 0 ? trimSlice(full, fullBytes)
+                              : trimSlice(committed, committedBytes);
+            stream->lastEmittedTentative.clear();
+            stream->onUpdate(stream->userData, finalAll.c_str(), 0,
+                             std::max<int64_t>(0, endMs), 1.0, 1);
+            return;
+        }
+        std::string tail;
+        if (committedBytes > stream->committedOffsetBytes) {
+            tail.append(committed + stream->committedOffsetBytes,
+                        committedBytes - stream->committedOffsetBytes);
+            stream->committedOffsetBytes = committedBytes;
+        }
+        if (tentativeBytes > 0) {
+            tail.append(tentative, tentativeBytes);
+        }
+        const std::string cleanedTail = trimSlice(tail.data(), tail.size());
+        stream->lastEmittedTentative.clear();
+        stream->onUpdate(stream->userData, cleanedTail.c_str(),
+                         stream->segmentStartMs, clampedEndMs, 1.0, 1);
+        stream->segmentStartMs = clampedEndMs;
+        return;
+    }
+
+    const size_t flushEnd = findCommitFlushBoundary(
+        committed, stream->committedOffsetBytes, committedBytes);
+    if (flushEnd > stream->committedOffsetBytes) {
+        const std::string committedChunk = trimSlice(
+            committed + stream->committedOffsetBytes,
+            flushEnd - stream->committedOffsetBytes);
+        stream->committedOffsetBytes = flushEnd;
+        if (!committedChunk.empty()) {
+            stream->onUpdate(stream->userData, committedChunk.c_str(),
+                             stream->segmentStartMs, committedEndMs, 1.0, 1);
+            stream->segmentStartMs = committedEndMs;
+            stream->lastEmittedTentative.clear();
+        }
+    }
+
+    std::string combinedTentative;
+    if (committedBytes > stream->committedOffsetBytes) {
+        combinedTentative.append(committed + stream->committedOffsetBytes,
+                                 committedBytes - stream->committedOffsetBytes);
+    }
+    if (tentativeBytes > 0) {
+        combinedTentative.append(tentative, tentativeBytes);
+    }
+    if (combinedTentative.empty() && committedBytes == 0 && fullBytes > 0) {
+        combinedTentative.assign(full, fullBytes);
+    }
+    const std::string cleanedPartial =
+        trimSlice(combinedTentative.data(), combinedTentative.size());
+    if (cleanedPartial.empty()) {
+        if (!stream->lastEmittedTentative.empty()) {
+            stream->lastEmittedTentative.clear();
+            stream->onUpdate(stream->userData, "", stream->segmentStartMs,
+                             clampedEndMs, 1.0, 0);
+        }
+        return;
+    }
+    if (cleanedPartial == stream->lastEmittedTentative) return;
+    stream->lastEmittedTentative = cleanedPartial;
+    stream->onUpdate(stream->userData, cleanedPartial.c_str(),
+                     stream->segmentStartMs, clampedEndMs, 1.0, 0);
 }
 
 void* transcribeLoad(const char* modelPath, char** error) {
@@ -111,14 +291,29 @@ void* transcribeLoad(const char* modelPath, char** error) {
     out->session = session;
     out->supportsStreaming = caps.supports_streaming;
     out->ignoreLanguage = caps.n_languages <= 0;
+    auto& registry = liveModels();
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        const bool first = registry.models.empty();
+        registry.models.insert(out);
+        if (!registry.models.empty() && first) {
+            static std::once_flag atexitOnce;
+            std::call_once(atexitOnce,
+                           []() { std::atexit(cleanupLiveModelsAtExit); });
+        }
+    }
     return out;
 }
 
 void transcribeUnload(void* handle) {
     auto* model = static_cast<TranscribeModel*>(handle);
     if (!model) return;
-    if (model->session) transcribe_session_free(model->session);
-    delete model;
+    {
+        auto& registry = liveModels();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        registry.models.erase(model);
+    }
+    freeTranscribeModel(model);
 }
 
 char* transcribeOneShot(void* handle, const float* pcm16k, size_t count,
@@ -201,7 +396,8 @@ void transcribeStreamFeed(void* streamHandle, const float* pcm16k,
     }
     stream->lastInputMs = update.input_received_ms;
     if (update.result_changed) {
-        emitText(stream, update.input_received_ms, false);
+        emitText(stream, update.input_received_ms, update.audio_committed_ms,
+                 false);
     }
 }
 
@@ -215,7 +411,8 @@ void transcribeStreamFinish(void* streamHandle) {
             stream->model->session, &update);
         if (st == TRANSCRIBE_OK) {
             stream->lastInputMs = update.input_received_ms;
-            emitText(stream, update.input_received_ms, true);
+            emitText(stream, update.input_received_ms,
+                     update.audio_committed_ms, true);
             return;
         }
         stream->failed = true;
@@ -225,7 +422,7 @@ void transcribeStreamFinish(void* streamHandle) {
         stream->lastInputMs > 0
             ? stream->lastInputMs
             : static_cast<int64_t>(stream->totalSamples * 1000 / 16000);
-    emitText(stream, fallbackMs, true);
+    emitText(stream, fallbackMs, fallbackMs, true);
 }
 
 void transcribeStreamFree(void* streamHandle) {

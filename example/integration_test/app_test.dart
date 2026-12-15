@@ -141,6 +141,68 @@ void main() {
     }
   });
 
+  test('changing model drains an active live session instead of failing', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      request.response.statusCode = HttpStatus.ok;
+      request.response.contentLength = 4;
+      request.response.add([1, 2, 3, 4]);
+      await request.response.close();
+    });
+    final vani = NitroVani.instance;
+    final ctrl = VaniController();
+    final liveFile = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'nitro_vani_live_${DateTime.now().microsecondsSinceEpoch}.model',
+    );
+    try {
+      await ctrl.ready;
+      liveFile.writeAsBytesSync([1, 2, 3, 4]);
+      await ctrl.loadCustomModel(liveFile.path, engine: 'reference');
+      expect(ctrl.modelLoaded.value, isTrue);
+      if (vani.speech.isTranscribing) {
+        try {
+          await vani.speech.stopLiveTranscription();
+        } catch (_) {}
+      }
+      vani.speech.startLiveTranscription(16000, 'auto');
+      expect(vani.speech.isTranscribing, isTrue);
+      vani.speech.feedAudio(Uint8List(3200));
+
+      // Model loading must drain the live session first (previously failed with
+      // "Stop the live session before loading a model" during stop-flush races).
+      final model = await ctrl.addModelFromUrl(
+        url: 'http://127.0.0.1:${server.port}/live.model',
+        label: 'Live switch',
+        engine: 'reference',
+        id: 'live-switch-model',
+      );
+      expect(model, isNotNull);
+      expect(ctrl.error.value, isNull);
+      expect(ctrl.modelLoaded.value, isTrue);
+      expect(ctrl.activeModelId.value, 'live-switch-model');
+      expect(ctrl.activeEngine.value, 'reference');
+      expect(vani.speech.isTranscribing, isFalse);
+
+      await ctrl.deleteModel(model!);
+      expect(ctrl.modelById('live-switch-model'), isNull);
+    } finally {
+      ctrl.dispose();
+      await server.close(force: true);
+      if (liveFile.existsSync()) liveFile.deleteSync();
+      if (vani.speech.isTranscribing) {
+        try {
+          await vani.speech.stopLiveTranscription();
+        } catch (_) {}
+      }
+      if (vani.speech.isModelLoaded) {
+        try {
+          vani.speech.unloadModel();
+        } catch (_) {}
+      }
+    }
+  });
+
   test(
     'switching recordings restarts native playback on the new file',
     () async {
@@ -230,6 +292,66 @@ void main() {
     await tester.pumpWidget(const SizedBox()); // dispose the controller
     await tester.binding.setSurfaceSize(null);
   });
+
+  test('capture pause/resume/stop guards are idempotent when idle', () async {
+    final ctrl = VaniController();
+    try {
+      ctrl.pauseCapture();
+      expect(ctrl.isCapturePaused.value, isFalse);
+      ctrl.resumeCapture();
+      expect(ctrl.isCapturePaused.value, isFalse);
+      expect(ctrl.isCapturing.value, isFalse);
+
+      await ctrl.stopCapture();
+      expect(ctrl.isCapturing.value, isFalse);
+      expect(ctrl.isLoading.value, isFalse);
+      expect(ctrl.error.value, isNull);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  test(
+    'playChunk tracks exact endMs and supersedes cleanly on switch',
+    () async {
+      final vani = NitroVani.instance;
+      final wavPath = joinPath(
+        Directory.systemTemp.path,
+        'chunk_end_test_${DateTime.now().microsecondsSinceEpoch}.wav',
+      );
+      final samples = Int16List(16000 * 3); // 3s silence
+      final h = vani.processor.wavWriterOpen(wavPath, 16000, 1);
+      vani.processor.wavWriterAppend(h, samples.buffer.asUint8List());
+      await vani.processor.wavWriterFinalize(h);
+
+      final ctrl = VaniController();
+      try {
+        ctrl.transcriptSourceFile.value = wavPath;
+        final started = await ctrl.playChunk(500, 1800);
+        if (!started && !vani.audio.isReplaying) {
+          // Headless CI without an output audio device.
+          expect(const bool.fromEnvironment('CI'), isTrue);
+          return;
+        }
+        expect(started, isTrue);
+        expect(ctrl.playingChunkStart.value, 500);
+        expect(ctrl.playingChunkEndMs, 1800);
+
+        final switched = await ctrl.playChunk(500, 2400);
+        expect(switched, isTrue);
+        expect(ctrl.playingChunkStart.value, 500);
+        expect(ctrl.playingChunkEndMs, 2400);
+
+        await ctrl.stopChunkPlayback();
+        expect(ctrl.playingChunkStart.value, isNull);
+        expect(ctrl.playingChunkEndMs, isNull);
+      } finally {
+        ctrl.dispose();
+        final f = File(wavPath);
+        if (f.existsSync()) f.deleteSync();
+      }
+    },
+  );
 
   testWidgets('studio layout adapts to medium and narrow viewports', (
     tester,

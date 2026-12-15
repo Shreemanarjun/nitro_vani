@@ -1005,7 +1005,10 @@ void vaniSuite({
 
         expect(vani.speech.unregisterEngine('mock'), isTrue);
         expect(vani.speech.availableEngines, isNot(contains('mock')));
-        expect(vani.speech.engineForPath('/models/anything.mock'), isNot('mock'));
+        expect(
+          vani.speech.engineForPath('/models/anything.mock'),
+          isNot('mock'),
+        );
         await expectLater(
           vani.speech.loadModelWithEngine('mock', modelPath),
           throwsA(anything),
@@ -1110,6 +1113,59 @@ void vaniSuite({
           expect(text, contains('fox'), reason: '$model → "$text"');
           expect(segments.where((s) => s.isFinal), isNotEmpty);
           expect(transcript.durationMs, greaterThan(0));
+          vani.speech.unloadModel();
+        }
+
+        // Capture path at a non-16 kHz rate (the app offers 8/16/44.1/48 kHz):
+        // the streaming worker must resample capture-rate PCM to 16 kHz before
+        // calling stream_feed, otherwise audio is stretched and updates stop.
+        if (models.isNotEmpty) {
+          final model = models.first;
+          expect(await vani.speech.loadModel(model), isTrue);
+          expect(vani.speech.activeEngine, 'transcribe');
+          final pcm48 = Uint8List(pcm.length * 3);
+          final src = Int16List.sublistView(pcm);
+          final dst = Int16List.sublistView(pcm48);
+          for (var i = 0; i < src.length; i++) {
+            dst[i * 3] = src[i];
+            dst[i * 3 + 1] = src[i];
+            dst[i * 3 + 2] = src[i];
+          }
+          final segments48 = <TranscriptSegment>[];
+          final sub48 = vani.speech.liveSegments.listen(segments48.add);
+          vani.speech.startLiveTranscription(48000, 'en');
+          final step48 = 48000 * 100 ~/ 1000 * 2; // 100 ms int16 at 48 kHz
+          for (var i = 0; i < pcm48.length; i += step48) {
+            vani.speech.feedAudio(
+              Uint8List.sublistView(
+                pcm48,
+                i,
+                math.min(i + step48, pcm48.length),
+              ),
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          for (
+            var i = 0;
+            i < 40 && segments48.where((s) => !s.isFinal).isEmpty;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+          final partial48 = segments48.where((s) => !s.isFinal).toList();
+          final transcript48 = await vani.speech.stopLiveTranscription();
+          await sub48.cancel();
+          expect(
+            partial48,
+            isNotEmpty,
+            reason:
+                '48 kHz streaming must emit live partials '
+                '(segments: ${segments48.map((s) => '${s.isFinal}:${s.text}').toList()})',
+          );
+          expectCleanTranscript(transcript48);
+          final text48 = transcript48.fullText.toLowerCase();
+          expect(text48, contains('quick'), reason: '$model 48k → "$text48"');
+          expect(text48, contains('fox'), reason: '$model 48k → "$text48"');
           vani.speech.unloadModel();
         }
       } finally {
@@ -1877,6 +1933,69 @@ void vaniSuite({
         );
         expect(File(path).existsSync(), isFalse, reason: 'rate $rate');
         expect(vani.audio.isCapturing, isFalse, reason: 'rate $rate');
+      }
+    },
+  );
+
+  vaniTest(
+    'startLiveTranscription rejects non-positive sample rates',
+    () async {
+      if (!await loadReferenceEngine()) return; // whisper build — skip
+      try {
+        for (final rate in [0, -16000]) {
+          expect(
+            () => vani.speech.startLiveTranscription(rate, 'auto'),
+            throwsA(anything),
+            reason: 'rate $rate must be rejected',
+          );
+          expect(vani.speech.isTranscribing, isFalse, reason: 'rate $rate');
+        }
+      } finally {
+        vani.speech.unloadModel();
+      }
+    },
+  );
+
+  vaniTest(
+    'concurrent stopLiveTranscription calls coalesce cleanly',
+    () async {
+      if (!await loadReferenceEngine()) return; // whisper build — skip
+      try {
+        vani.speech.startLiveTranscription(16000, 'auto');
+        vani.speech.feedAudio(sinePcm(ms: 400, amplitude: 0.5));
+        final results = await Future.wait([
+          vani.speech.stopLiveTranscription(),
+          vani.speech.stopLiveTranscription(),
+        ]);
+        expect(results.length, 2);
+        expect(vani.speech.isTranscribing, isFalse);
+        expect(
+          results.any((t) => t.segments.isNotEmpty),
+          isTrue,
+          reason: 'initiating stop caller receives finalized segments',
+        );
+      } finally {
+        vani.speech.unloadModel();
+      }
+    },
+  );
+
+  vaniTest(
+    'feedAudio ignores empty, sub-sample, and post-stop chunks safely',
+    () async {
+      if (!await loadReferenceEngine()) return; // whisper build — skip
+      try {
+        vani.speech.startLiveTranscription(16000, 'auto');
+        vani.speech.feedAudio(Uint8List(0));
+        vani.speech.feedAudio(Uint8List(1)); // < 1 int16 sample
+        vani.speech.feedAudio(sinePcm(ms: 400, amplitude: 0.5));
+        final transcript = await vani.speech.stopLiveTranscription();
+        expectCleanTranscript(transcript);
+        // Late chunk after stop must be a safe no-op.
+        vani.speech.feedAudio(Uint8List(320));
+        expect(vani.speech.isTranscribing, isFalse);
+      } finally {
+        vani.speech.unloadModel();
       }
     },
   );

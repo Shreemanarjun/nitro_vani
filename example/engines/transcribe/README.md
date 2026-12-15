@@ -22,7 +22,9 @@ scripts/build_transcribe_plugin.sh
 The plug-in is built as a separate shared library with hidden visibility and
 only `vani_transcribe_engine` exported, because transcribe.cpp vendors its own
 ggml (keeping it separate avoids symbol collisions with the built-in
-whisper.cpp ggml). Output:
+whisper.cpp ggml). On Apple Silicon Metal is enabled by default (with shaders
+embedded in the dylib) so 0.6B streaming models keep up with real-time audio;
+override with `VANI_TRANSCRIBE_METAL=0|1` when needed. Output:
 `example/engines/build/transcribe-plugin/libvani_transcribe_engine.{dylib,so,dll}`.
 
 ## Register

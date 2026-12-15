@@ -117,6 +117,12 @@ class VaniController {
   /// Id of the model currently downloading, or null (for per-row UI state).
   final downloadingModelId = signal<String?>(null);
 
+  /// Catalog model id / human label currently being loaded (switching models),
+  /// or null. Driving a dedicated signal lets the UI show immediate progress
+  /// and prevents concurrent switches while the native engine is swapping.
+  final switchingModelId = signal<String?>(null);
+  final switchingModelLabel = signal<String?>(null);
+
   /// Live transcript text accumulated during recording (from transcribeStream).
   final liveTranscript = signal('');
 
@@ -140,10 +146,13 @@ class VaniController {
   /// Whether live transcription runs alongside capture.
   final transcribeWhileRecording = signal(true);
 
-  /// Start-ms of the transcript chunk currently being played back from the
-  /// paragraph links, or null. Playing another chunk supersedes this one.
+  /// Start-ms and end-ms of the transcript chunk currently being played back
+  /// from the paragraph links, or null. Playing another chunk supersedes this
+  /// one.
   final playingChunkStart = signal<int?>(null);
   int _playingChunkEndMs = 0;
+  int? get playingChunkEndMs =>
+      playingChunkStart.value == null ? null : _playingChunkEndMs;
   // True while a chunk is being (re)seeked. The auto-stop watcher ignores
   // transient positions during this window so a stale pre-seek position (from
   // the 100ms poll timer) can't instantly stop the newly-selected chunk.
@@ -151,6 +160,7 @@ class VaniController {
   void Function()? _chunkStopEffect;
 
   StreamSubscription<plugin.TranscriptSegment>? _transcriptSub;
+  Future<void>? _liveTeardown;
   final _liveSegments = <plugin.TranscriptSegment>[];
 
   // --- Replay ---
@@ -194,6 +204,15 @@ class VaniController {
 
   // --- Internals ---
   bool _disposed = false;
+  int _activeModelOps = 0;
+  int _modelRequestSeq = 0;
+  Future<void>? _nativeModelLoad;
+  bool get _modelOperation => _activeModelOps > 0;
+  bool _stoppingCapture = false;
+  bool _startingReplay = false;
+  final List<double> _levelRing = <double>[];
+  final List<bool> _speechRing = <bool>[];
+  final Stopwatch _visualTimer = Stopwatch();
   plugin.RecordingSession? _session;
   StreamSubscription<plugin.MicPermissionStatus>? _permSub;
   StreamSubscription<plugin.PcmChunk>? _pcmSub;
@@ -430,7 +449,7 @@ class VaniController {
       final file = File(joinPath(dir.path, 'vani_reference.model'));
       await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
       if (_disposed) return;
-      final loaded = await _vani.speech.loadModel(file.path);
+      final loaded = await _loadSpeechModel(file.path);
       _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
@@ -462,18 +481,111 @@ class VaniController {
     } catch (_) {}
   }
 
+  /// Cancels the controller's live transcription stream and waits until the
+  /// native live session is fully stopped. Idempotent: concurrent callers share
+  /// the same teardown future.
+  Future<void> _cancelLiveTranscription() {
+    final pending = _liveTeardown;
+    if (pending != null) return pending;
+    final sub = _transcriptSub;
+    _transcriptSub = null;
+    final future = _finishLiveTranscription(sub);
+    _liveTeardown = future;
+    future.whenComplete(() {
+      if (identical(_liveTeardown, future)) _liveTeardown = null;
+    });
+    return future;
+  }
+
+  Future<void> _finishLiveTranscription(
+    StreamSubscription<plugin.TranscriptSegment>? sub,
+  ) async {
+    if (sub != null) {
+      try {
+        await sub.cancel();
+      } catch (_) {}
+    }
+    if (_vani.speech.isTranscribing) {
+      try {
+        await _vani.speech.stopLiveTranscription();
+      } catch (_) {}
+    }
+  }
+
+  /// Blocks model operations until any live session (including a stop-flush
+  /// that outlived stopCapture's UI timeout) has released the native engine.
+  Future<void> _waitForLiveSessionToStop() async {
+    final pending = _liveTeardown;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    } else if (_transcriptSub != null) {
+      try {
+        await _cancelLiveTranscription();
+      } catch (_) {}
+    }
+    if (_vani.speech.isTranscribing) {
+      await _vani.speech.stopLiveTranscription();
+    }
+  }
+
+  /// Single model-loading path: drains any live session before asking the
+  /// native speech engine to swap models, and picks an explicit engine or the
+  /// extension-based default when [engine] is omitted.
+  Future<bool> _loadSpeechModel(String path, {String? engine}) async {
+    if (isCapturing.value) {
+      throw StateError('Stop recording before changing models');
+    }
+    await _waitForLiveSessionToStop();
+    if (_disposed) return false;
+    final selected = engine?.trim();
+    return (selected != null && selected.isNotEmpty)
+        ? _vani.speech.loadModelWithEngine(selected, path)
+        : _vani.speech.loadModel(path);
+  }
+
+  /// Serializes native model swaps so concurrent requests never overlap
+  /// inside VaniSpeech while still allowing superseded downloads to abort.
+  Future<bool> _runSerializedNativeLoad(
+    int seq,
+    String path, {
+    String? engine,
+  }) async {
+    while (_nativeModelLoad != null) {
+      try {
+        await _nativeModelLoad;
+      } catch (_) {}
+      if (_disposed || seq != _modelRequestSeq) return false;
+    }
+    final completer = Completer<void>();
+    _nativeModelLoad = completer.future;
+    try {
+      return await _loadSpeechModel(path, engine: engine);
+    } finally {
+      completer.complete();
+      if (identical(_nativeModelLoad, completer.future)) {
+        _nativeModelLoad = null;
+      }
+    }
+  }
+
   /// Downloads [m] if needed, loads it, and makes it the active model.
   Future<void> useModel(SpeechModel m) async {
     if (_disposed) return;
+    if (downloadingModelId.value == m.id || switchingModelId.value == m.id) {
+      return;
+    }
     if (!availableEngines.value.contains(m.engine)) {
       error.value = 'The ${m.engine} engine is not available in this build';
       return;
     }
-    if (modelDownloadProgress.value != null) return; // a download is in flight
+    final seq = ++_modelRequestSeq;
+    _activeModelOps++;
     error.value = null;
-    final file = await _modelFile(m);
-    if (_disposed) return;
     try {
+      final file = await _modelFile(m);
+      if (_disposed || seq != _modelRequestSeq) return;
       if (!_modelFileReady(file, m)) {
         downloadingModelId.value = m.id;
         modelDownloadProgress.value = 0;
@@ -482,7 +594,7 @@ class VaniController {
           final response = await (await client.getUrl(
             Uri.parse(m.url),
           )).close();
-          if (_disposed) {
+          if (_disposed || seq != _modelRequestSeq) {
             await response.drain<void>();
             return;
           }
@@ -503,18 +615,20 @@ class VaniController {
             var cancelled = false;
             try {
               await for (final chunk in response) {
-                if (_disposed) {
+                if (_disposed || seq != _modelRequestSeq) {
                   cancelled = true;
                   break;
                 }
                 received += chunk.length;
                 sink.add(chunk);
-                if (total > 0) modelDownloadProgress.value = received / total;
+                if (total > 0 && seq == _modelRequestSeq) {
+                  modelDownloadProgress.value = received / total;
+                }
               }
             } finally {
               await sink.close();
             }
-            if (cancelled || _disposed) return;
+            if (cancelled || _disposed || seq != _modelRequestSeq) return;
             if (total > 0 && received != total) {
               throw HttpException(
                 'incomplete download ($received/$total bytes)',
@@ -528,21 +642,24 @@ class VaniController {
           }
         } finally {
           client.close();
-          if (!_disposed) {
+          if (!_disposed && seq == _modelRequestSeq) {
             modelDownloadProgress.value = null;
             downloadingModelId.value = null;
           }
         }
-        if (_disposed) return;
+        if (_disposed || seq != _modelRequestSeq) return;
         await refreshInstalledModels();
-        if (_disposed) return;
+        if (_disposed || seq != _modelRequestSeq) return;
       }
-      final loaded = await _vani.speech.loadModelWithEngine(
-        m.engine,
+      switchingModelId.value = m.id;
+      switchingModelLabel.value = '${m.label} · ${m.detail}';
+      final loaded = await _runSerializedNativeLoad(
+        seq,
         file.path,
+        engine: m.engine,
       );
       _unloadIfDisposed(loaded);
-      if (_disposed) return;
+      if (_disposed || seq != _modelRequestSeq) return;
       modelLoaded.value = loaded;
       modelKind.value = '${m.label} · ${m.detail}';
       activeModelId.value = m.id;
@@ -550,10 +667,16 @@ class VaniController {
       customModelPath.value = null;
       await _saveModelPref();
     } catch (e) {
-      if (_disposed) return;
+      if (_disposed || seq != _modelRequestSeq) return;
       error.value = 'Model “${m.label}” failed: $e';
-      modelDownloadProgress.value = null;
-      downloadingModelId.value = null;
+    } finally {
+      _activeModelOps--;
+      if (!_disposed && seq == _modelRequestSeq) {
+        switchingModelId.value = null;
+        switchingModelLabel.value = null;
+        modelDownloadProgress.value = null;
+        downloadingModelId.value = null;
+      }
     }
   }
 
@@ -635,14 +758,15 @@ class VaniController {
   /// (e.g. whisper for `.bin`, transcribe for `.gguf`), else the default.
   Future<void> loadCustomModel(String path, {String? engine}) async {
     if (_disposed) return;
+    final seq = ++_modelRequestSeq;
+    _activeModelOps++;
     error.value = null;
     try {
-      final selected = engine?.trim();
-      final loaded = (selected != null && selected.isNotEmpty)
-          ? await _vani.speech.loadModelWithEngine(selected, path)
-          : await _vani.speech.loadModel(path);
+      switchingModelId.value = 'custom';
+      switchingModelLabel.value = 'Custom · ${fileName(path)}';
+      final loaded = await _runSerializedNativeLoad(seq, path, engine: engine);
       _unloadIfDisposed(loaded);
-      if (_disposed) return;
+      if (_disposed || seq != _modelRequestSeq) return;
       modelLoaded.value = loaded;
       final active = _vani.speech.activeEngine;
       modelKind.value =
@@ -652,7 +776,15 @@ class VaniController {
       customModelPath.value = path;
       await _saveModelPref();
     } catch (e) {
-      if (!_disposed) error.value = 'Custom model failed to load: $e';
+      if (!_disposed && seq == _modelRequestSeq) {
+        error.value = 'Custom model failed to load: $e';
+      }
+    } finally {
+      _activeModelOps--;
+      if (!_disposed && seq == _modelRequestSeq) {
+        switchingModelId.value = null;
+        switchingModelLabel.value = null;
+      }
     }
   }
 
@@ -660,6 +792,11 @@ class VaniController {
   /// User-added models are also removed from the persisted catalog.
   Future<void> deleteModel(SpeechModel m) async {
     if (_disposed) return;
+    if (_modelOperation) return;
+    if (isCapturing.value) {
+      error.value = 'Stop recording before deleting models';
+      return;
+    }
     final file = await _modelFile(m);
     try {
       if (file.existsSync()) file.deleteSync();
@@ -674,6 +811,8 @@ class VaniController {
     await refreshInstalledModels();
     if (_disposed) return;
     if (activeModelId.value == m.id) {
+      await _waitForLiveSessionToStop();
+      if (_disposed) return;
       _vani.speech.unloadModel();
       modelLoaded.value = false;
       modelKind.value = 'None';
@@ -945,7 +1084,14 @@ class VaniController {
 
   Future<void> startCapture() async {
     if (_disposed) return;
-    if (isCapturing.value || isLoading.value) return; // double-tap guard
+    // Double-tap / concurrent-operation guard: never start while another
+    // model operation, stop flush, or capture setup is in flight.
+    if (isCapturing.value ||
+        isLoading.value ||
+        _modelOperation ||
+        _stoppingCapture) {
+      return;
+    }
     isLoading.value = true;
     error.value = null;
     try {
@@ -966,6 +1112,11 @@ class VaniController {
         }
       }
 
+      // A previous stop-flush can still be draining after stopCapture's UI
+      // timeout; wait for it before starting a new live session.
+      await _waitForLiveSessionToStop();
+      if (_disposed) return;
+
       // Always write a file when transcribing so the transcript's chunk links
       // can play back exactly the audio that was transcribed (the transcript is
       // useless to replay without its source recording).
@@ -983,6 +1134,11 @@ class VaniController {
       pcmChunksReceived.value = 0;
       recordingSeconds.value = 0.0;
       speechSeconds.value = 0.0;
+      _levelRing.clear();
+      _speechRing.clear();
+      _visualTimer
+        ..reset()
+        ..start();
       levelHistory.value = const [];
       speechHistory.value = const [];
       spectrumBins.value = const [];
@@ -1013,27 +1169,34 @@ class VaniController {
               _vani.audio.pcmStream.map((c) => c.pcmData),
               sampleRate: selectedSampleRate.value,
             )
-            .listen((segment) {
-              if (_disposed) return;
-              // Final segments commit a card; non-final ones update the live tail.
-              final text = segment.text.trim();
-              if (segment.isFinal) {
-                if (text.isEmpty) {
+            .listen(
+              (segment) {
+                if (_disposed) return;
+                // Final segments commit a card; non-final ones update the live tail.
+                final text = segment.text.trim();
+                if (segment.isFinal) {
+                  if (text.isEmpty) {
+                    partialSegment.value = null;
+                    return;
+                  }
+                  _liveSegments.add(segment);
+                  transcriptSegments.value = List.unmodifiable(_liveSegments);
                   partialSegment.value = null;
-                  return;
+                  totalInferenceMs.value += segment.inferenceMs;
+                  liveTranscript.value = _liveSegments
+                      .map((s) => s.text.trim())
+                      .join(' ')
+                      .trim();
+                } else {
+                  partialSegment.value = text.isEmpty ? null : segment;
                 }
-                _liveSegments.add(segment);
-                transcriptSegments.value = List.unmodifiable(_liveSegments);
+              },
+              onError: (Object e, StackTrace s) {
+                if (_disposed) return;
+                error.value = 'Live transcription failed: $e';
                 partialSegment.value = null;
-                totalInferenceMs.value += segment.inferenceMs;
-                liveTranscript.value = _liveSegments
-                    .map((s) => s.text.trim())
-                    .join(' ')
-                    .trim();
-              } else {
-                partialSegment.value = text.isEmpty ? null : segment;
-              }
-            });
+              },
+            );
       }
 
       final session = await _vani.startRecording(
@@ -1046,8 +1209,7 @@ class VaniController {
         } catch (_) {}
         await _pcmSub?.cancel();
         _pcmSub = null;
-        await _transcriptSub?.cancel();
-        _transcriptSub = null;
+        await _cancelLiveTranscription();
         return;
       }
       _session = session;
@@ -1061,75 +1223,102 @@ class VaniController {
       await _pcmSub?.cancel();
       _pcmSub = null;
       // Ends the live session too, or VaniSpeech stays "transcribing".
-      await _transcriptSub?.cancel();
-      _transcriptSub = null;
+      await _cancelLiveTranscription();
     } finally {
       if (!_disposed) isLoading.value = false;
     }
   }
 
   Future<void> stopCapture() async {
-    if (_disposed) return;
-    isLoading.value = true;
-    // Stop the mic and finalize the WAV FIRST so recording halts immediately
-    // and the UI updates right away — never blocked behind the (potentially
-    // slow) transcription flush, which used to run before this.
-    isCapturing.value = false;
-    isCapturePaused.value = false;
-    var bytesWritten = 0;
-    try {
-      bytesWritten = await _session?.stop() ?? 0;
-    } catch (e) {
-      if (!_disposed) error.value = e.toString();
-    }
-    _session = null;
-    await _pcmSub?.cancel();
-    _pcmSub = null;
-    if (_disposed) {
-      await _transcriptSub?.cancel();
-      _transcriptSub = null;
+    if (_disposed || _stoppingCapture) return;
+    if (!isCapturing.value &&
+        _session == null &&
+        _pcmSub == null &&
+        _transcriptSub == null) {
       return;
     }
-    rmsLevel.value = 0.0;
-    peakLevel.value = 0.0;
-    peakHold.value = 0.0;
-    scopeSamples.value = const [];
-    spectrumBins.value = const [];
-    isSpeechActive.value = false;
-
-    // Tear down live transcription: cancel awaits the native flush of the
-    // final segment. Bounded so a slow engine (e.g. whisper on an emulator)
-    // can never wedge Stop.
+    _stoppingCapture = true;
+    isLoading.value = true;
     try {
-      await _transcriptSub?.cancel().timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {},
-      );
-    } catch (_) {}
-    _transcriptSub = null;
-    if (_disposed) return;
+      // Stop the mic and finalize the WAV FIRST so recording halts immediately
+      // and the UI updates right away — never blocked behind the (potentially
+      // slow) transcription flush, which used to run before this.
+      isCapturing.value = false;
+      isCapturePaused.value = false;
+      _visualTimer.stop();
+      var bytesWritten = 0;
+      try {
+        bytesWritten = await _session?.stop() ?? 0;
+      } catch (e) {
+        if (!_disposed) error.value = e.toString();
+      }
+      _session = null;
+      await _pcmSub?.cancel();
+      _pcmSub = null;
+      if (_disposed) {
+        await _cancelLiveTranscription();
+        return;
+      }
+      rmsLevel.value = 0.0;
+      peakLevel.value = 0.0;
+      peakHold.value = 0.0;
+      scopeSamples.value = const [];
+      spectrumBins.value = const [];
+      isSpeechActive.value = false;
 
-    // Persist the recording + its transcript sidecar.
-    final savedPath = recordingFilePath.value;
-    if (savedPath != null) {
-      recordingFilePath.value = null;
-      if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
-        transcriptSourceFile.value = savedPath;
-        await _saveTranscriptSidecar(savedPath);
-        if (_disposed) return;
-      }
-      await refreshRecordings();
+      // Tear down live transcription: cancel awaits the native flush of the
+      // final segment. Bounded so a slow engine (e.g. whisper on an emulator)
+      // can never wedge Stop; the teardown keeps running and model operations
+      // await it before swapping engines.
+      var teardownCompleted = false;
+      final teardown = _cancelLiveTranscription().whenComplete(() {
+        teardownCompleted = true;
+      });
+      try {
+        await teardown.timeout(const Duration(seconds: 5), onTimeout: () {});
+      } catch (_) {}
       if (_disposed) return;
-      if (bytesWritten == 0 && error.value == null) {
-        error.value = 'Recording saved, but no audio data was captured';
+
+      // Persist the recording + its transcript sidecar.
+      final savedPath = recordingFilePath.value;
+      if (savedPath != null) {
+        recordingFilePath.value = null;
+        if (bytesWritten > 0 && transcriptSegments.value.isNotEmpty) {
+          transcriptSourceFile.value = savedPath;
+          await _saveTranscriptSidecar(savedPath);
+          if (_disposed) return;
+        }
+        // If native final flush finished after the 5s UI timeout, update the
+        // sidecar once it lands (provided no newer session superseded it).
+        if (!teardownCompleted && bytesWritten > 0) {
+          unawaited(
+            teardown.whenComplete(() async {
+              if (_disposed) return;
+              final activeSource = transcriptSourceFile.value;
+              if ((activeSource == null || activeSource == savedPath) &&
+                  transcriptSegments.value.isNotEmpty &&
+                  File(savedPath).existsSync()) {
+                transcriptSourceFile.value = savedPath;
+                await _saveTranscriptSidecar(savedPath);
+              }
+            }),
+          );
+        }
+        await refreshRecordings();
+        if (_disposed) return;
+        if (bytesWritten == 0 && error.value == null) {
+          error.value = 'Recording saved, but no audio data was captured';
+        }
       }
+    } finally {
+      _stoppingCapture = false;
+      if (!_disposed) isLoading.value = false;
     }
-    isLoading.value = false;
   }
 
   /// Feeds the level meter, rolling waveform, oscilloscope, spectrum, and
   /// live VAD from a chunk. All the math runs in the shared C++ processor;
-  /// Dart only downsamples for the scope path.
+  /// Dart throttles heavy UI visuals (~30 fps) and downsamples for the scope.
   void _updateVisuals(plugin.PcmChunk chunk) {
     if (_disposed) return;
     try {
@@ -1150,12 +1339,20 @@ class VaniController {
       }
 
       const maxBars = 200;
-      final history = [...levelHistory.value, levels.rms];
-      final flags = [...speechHistory.value, speech];
-      final overflow = history.length - maxBars;
-      levelHistory.value = overflow > 0 ? history.sublist(overflow) : history;
-      speechHistory.value = overflow > 0 ? flags.sublist(overflow) : flags;
+      if (_levelRing.length >= maxBars) _levelRing.removeAt(0);
+      if (_speechRing.length >= maxBars) _speechRing.removeAt(0);
+      _levelRing.add(levels.rms);
+      _speechRing.add(speech);
 
+      if (_visualTimer.isRunning && _visualTimer.elapsedMilliseconds < 33) {
+        return;
+      }
+      _visualTimer
+        ..reset()
+        ..start();
+
+      levelHistory.value = List<double>.of(_levelRing, growable: false);
+      speechHistory.value = List<bool>.of(_speechRing, growable: false);
       scopeSamples.value = _downsample(chunk.pcmData, 128);
 
       // C++ FFT over the tail of the chunk: 512-point → 256 bins.
@@ -1190,11 +1387,13 @@ class VaniController {
   }
 
   void pauseCapture() {
+    if (_disposed || !isCapturing.value || isCapturePaused.value) return;
     _vani.audio.pauseCapture();
     isCapturePaused.value = true;
   }
 
   void resumeCapture() {
+    if (_disposed || !isCapturing.value || !isCapturePaused.value) return;
     _vani.audio.resumeCapture();
     isCapturePaused.value = false;
   }
@@ -1202,14 +1401,15 @@ class VaniController {
   // --- Replay ---
 
   Future<void> startReplay(String filePath) async {
-    if (_disposed) return;
+    if (_disposed || _startingReplay) return;
+    _startingReplay = true;
     // The native startReplay is a no-op while playing: stop first so
     // switching recordings actually switches the audio.
-    if (isReplaying.value) await stopReplay();
-    if (_disposed) return;
-    isLoading.value = true;
-    error.value = null;
     try {
+      if (isReplaying.value) await stopReplay();
+      if (_disposed) return;
+      isLoading.value = true;
+      error.value = null;
       final info = _vani.processor.wavInfo(filePath);
       replayChunksReceived.value = 0;
       replayProgress.value = 0.0;
@@ -1243,6 +1443,7 @@ class VaniController {
       await _replaySub?.cancel();
       _replaySub = null;
     } finally {
+      _startingReplay = false;
       if (!_disposed) isLoading.value = false;
     }
   }
@@ -1378,7 +1579,7 @@ class VaniController {
     _pcmSub?.cancel();
     _replaySub?.cancel();
     _eventsSub?.cancel();
-    _transcriptSub?.cancel();
+    unawaited(_cancelLiveTranscription());
     permissionStatus.dispose();
     isCapturing.dispose();
     isCapturePaused.dispose();
@@ -1418,6 +1619,8 @@ class VaniController {
     installedModelIds.dispose();
     downloadingModelId.dispose();
     modelDownloadProgress.dispose();
+    switchingModelId.dispose();
+    switchingModelLabel.dispose();
     liveTranscript.dispose();
     transcriptSourceFile.dispose();
     transcribeWhileRecording.dispose();
