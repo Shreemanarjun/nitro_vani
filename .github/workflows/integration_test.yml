@@ -94,7 +94,8 @@ jobs:
         run: flutter pub get
         working-directory: example
 
-      - name: pod install
+      # nitro_vani is SPM-only; Patrol still needs CocoaPods on Apple.
+      - name: pod install (Patrol)
         run: pod install
         working-directory: example/ios
 

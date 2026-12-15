@@ -48,6 +48,10 @@ dependencies:
   nitro_vani: ^0.4.0
 ```
 
+iOS and macOS use **Swift Package Manager** (`ios/nitro_vani/Package.swift` and
+`macos/nitro_vani/Package.swift`). CocoaPods packaging has been removed; apps
+need Flutter 3.41+ for the nested SPM layout.
+
 ```dart
 import 'package:nitro_vani/nitro_vani.dart';
 final vani = NitroVani.instance;
@@ -241,9 +245,9 @@ either way.
 
 | Platform | How whisper links | Status |
 |---|---|---|
-| **iOS** | Vendored `ios/nitro_vani/whisper.xcframework` (device + sim), linked by SPM (`binaryTarget`) and CocoaPods (`vendored_frameworks`). Rebuild with `scripts/build_whisper_apple.sh ios`. | ✅ verified on the simulator |
+| **iOS** | Vendored `ios/nitro_vani/whisper.xcframework` (device + sim), linked by SPM (`binaryTarget`). Rebuild with `scripts/build_whisper_apple.sh ios`. | ✅ verified on the simulator |
 | **Android** | NDK CMake `-DVANI_WITH_WHISPER=ON` via `-Pvani.whisper=true` (set in `example/android/gradle.properties`). | ✅ verified on the emulator |
-| **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (universal arm64 + x86_64), same SPM/CocoaPods wiring. Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
+| **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (universal arm64 + x86_64), linked by SPM (`binaryTarget`). Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
 | **Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
 
 Enable, once: `scripts/fetch_whisper.sh` (vendor sources), then the per-platform

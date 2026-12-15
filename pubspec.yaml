@@ -6,7 +6,7 @@ repository: https://github.com/Shreemanarjun/nitro_vani
 
 environment:
   sdk: ^3.11.5
-  flutter: '>=3.3.0'
+  flutter: '>=3.41.0' # nested Swift Package Manager layout
 
 dependencies:
   flutter:

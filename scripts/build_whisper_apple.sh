@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Builds whisper.cpp static libs and assembles the xcframeworks that BOTH the
-# SPM (VaniSpeechCpp binaryTarget) and CocoaPods (vendored_frameworks) builds
-# link for real speech-to-text:
+# Builds whisper.cpp static libs and assembles the xcframeworks that the
+# Swift Package Manager VaniSpeechCpp binaryTarget links for real speech-to-text:
 #   ios/nitro_vani/whisper.xcframework    (iOS device arm64 + simulator arm64)
 #   macos/nitro_vani/whisper.xcframework  (macOS universal: arm64 + x86_64)
 # Requires whisper vendored first: scripts/fetch_whisper.sh

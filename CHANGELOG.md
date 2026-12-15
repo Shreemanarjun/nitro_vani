@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Packaging migration
+* iOS/macOS are Swift Package Manager only (`ios/nitro_vani/Package.swift`,
+  `macos/nitro_vani/Package.swift`); the CocoaPods podspecs were removed.
+  Requires Flutter 3.41+ for the nested SPM layout. The example keeps
+  CocoaPods only for the Patrol test dependency until Patrol supports SPM.
+
 ### Added
 * Pluggable transcription engines: stable C ABI in `src/vani_speech_engine.h`
   with `vani_speech_engine_register` / `vani_speech_engine_unregister`, Dart
