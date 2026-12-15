@@ -7,8 +7,8 @@ import '../theme.dart';
 import '../vani_controller.dart';
 import 'common.dart';
 
-/// Model switcher: pick/download a catalog model, add one from any URL, delete
-/// a downloaded/user-added one, or load a custom model file. Inline or sheet.
+/// Model library: pick/download one of the catalog models, add one from any
+/// URL, delete a downloaded/user-added one, or load a custom model file.
 class ModelPicker extends StatelessWidget {
   const ModelPicker({super.key, required this.ctrl});
 
@@ -21,20 +21,29 @@ class ModelPicker extends StatelessWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: Text(title),
+          title: Row(
+            children: [
+              const IconTile(icon: Icons.tune, size: 34, iconSize: 18),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(title, style: Theme.of(ctx).textTheme.titleMedium),
+              ),
+            ],
+          ),
           content: SizedBox(
-            width: 340,
+            width: 380,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Auto picks the engine from the native file-extension '
-                  'registry. Choose an engine manually for any other model '
-                  'format.',
-                  style: TextStyle(fontSize: 12),
+                const NoticeBox(
+                  icon: Icons.auto_fix_high_outlined,
+                  message:
+                      'Auto picks the engine from the native file-extension '
+                      'registry. Choose an engine manually for any other model '
+                      'format.',
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: selected,
                   isExpanded: true,
@@ -117,53 +126,129 @@ class ModelPicker extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const SectionHeader(
-          icon: Icons.model_training,
-          title: 'Transcription model',
+        Row(
+          children: [
+            const IconTile(icon: Icons.model_training, size: 40, iconSize: 21),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Model library',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    'Download catalog models or plug in your own speech models.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: () => Navigator.maybePop(context),
+              icon: const Icon(Icons.close, size: 20),
+              tooltip: 'Close',
+            ),
+          ],
         ),
-        const SizedBox(height: 4),
-        Watch((context) {
-          final loaded = ctrl.modelLoaded.value;
-          final engine = ctrl.activeEngine.value;
-          return Text(
-            loaded
-                ? 'Active: ${ctrl.modelKind.value}'
-                      '${engine.isEmpty ? '' : ' (engine: $engine)'}'
-                : ctrl.modelKind.value,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          );
-        }),
+        const SizedBox(height: 16),
+        _ActiveModelSummary(ctrl: ctrl),
+        const SizedBox(height: 14),
         Watch((context) {
           final engines = ctrl.availableEngines.value;
           if (engines.isEmpty) return const SizedBox.shrink();
-          return Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              'Engines: ${engines.join(', ')}',
-              style: TextStyle(
-                fontSize: 11,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+          final active = ctrl.activeEngine.value;
+          return Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'ENGINES',
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.9,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
-            ),
+              for (final e in engines)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: e == active
+                        ? scheme.primary.withValues(alpha: 0.12)
+                        : scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: e == active
+                          ? scheme.primary.withValues(alpha: 0.35)
+                          : scheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: e == active
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        e,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: e == active
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           );
         }),
-        const SizedBox(height: 10),
+        const SizedBox(height: 16),
+        Text(
+          'CATALOG',
+          style: TextStyle(
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
         Watch((context) {
           final engines = ctrl.availableEngines.value;
           final models = ctrl.models.value
               .where((m) => engines.contains(m.engine))
               .toList();
           if (models.isEmpty) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Text(
-                'No speech engine is available in this build — load a custom '
-                'model file below.',
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
+            return const NoticeBox(
+              icon: Icons.info_outline,
+              message:
+                  'No speech engine is available in this build — add a custom '
+                  'model file once an engine is installed.',
             );
           }
           final installed = ctrl.installedModelIds.value;
@@ -189,40 +274,128 @@ class ModelPicker extends StatelessWidget {
             ],
           );
         }),
-        const SizedBox(height: 6),
+        const SizedBox(height: 12),
+        Divider(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+        const SizedBox(height: 12),
+        Text(
+          'ADD A MODEL',
+          style: TextStyle(
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Any file supported by an installed engine can be loaded locally, or '
+          'downloaded from a direct HTTP(S) URL.',
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.35,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
         Watch((context) {
           final busy = ctrl.isCapturing.value;
-          final isCustom = ctrl.activeModelId.value == 'custom';
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          return Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
-              TextButton.icon(
+              OutlinedButton.icon(
                 onPressed: busy ? null : () => _pickCustom(context),
-                icon: const Icon(Icons.folder_open, size: 16),
-                label: Text(
-                  isCustom
-                      ? 'Custom model loaded — pick another'
-                      : 'Load custom model file…',
-                ),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                ),
+                icon: const Icon(Icons.folder_open, size: 17),
+                label: const Text('Load local model…'),
               ),
-              TextButton.icon(
+              FilledButton.tonalIcon(
                 onPressed: busy ? null : () => _pickUrl(context),
-                icon: const Icon(Icons.link, size: 16),
-                label: const Text('Add model from URL…'),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                ),
+                icon: const Icon(Icons.link, size: 18),
+                label: const Text('Add from URL…'),
               ),
             ],
           );
         }),
       ],
     );
+  }
+}
+
+class _ActiveModelSummary extends StatelessWidget {
+  const _ActiveModelSummary({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    return Watch((context) {
+      final loaded = ctrl.modelLoaded.value;
+      final engine = ctrl.activeEngine.value;
+      return Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              tokens.dataPrimary.withValues(alpha: 0.14),
+              tokens.dataSecondary.withValues(alpha: 0.06),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: tokens.dataPrimary.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          children: [
+            IconTile(
+              icon: loaded ? Icons.check_circle : Icons.hourglass_top,
+              color: loaded ? tokens.dataPrimary : tokens.statusWarning,
+              size: 36,
+              filled: loaded,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ACTIVE MODEL',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.9,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    loaded ? ctrl.modelKind.value : 'Loading model…',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (engine.isNotEmpty) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      'Engine · $engine',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    });
   }
 }
 
@@ -251,63 +424,111 @@ class _ModelRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tokens = context.vani;
-    final statusColor = isActive ? tokens.statusGood : scheme.onSurfaceVariant;
+    final statusColor = isActive
+        ? tokens.dataPrimary
+        : isInstalled
+        ? tokens.statusGood
+        : scheme.onSurfaceVariant;
+    final statusIcon = isActive
+        ? Icons.check_circle
+        : isDownloading
+        ? Icons.sync
+        : isInstalled
+        ? Icons.download_done
+        : Icons.cloud_download_outlined;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      decoration: BoxDecoration(
-        color: isActive
-            ? tokens.statusGood.withValues(alpha: 0.08)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isActive
-              ? tokens.statusGood.withValues(alpha: 0.4)
-              : scheme.outlineVariant.withValues(alpha: 0.5),
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(14),
           onTap: disabled || isActive ? null : onUse,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 10, 4, 10),
+            decoration: BoxDecoration(
+              color: isActive
+                  ? tokens.dataPrimary.withValues(alpha: 0.08)
+                  : tokens.chartSurface.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isActive
+                    ? tokens.dataPrimary.withValues(alpha: 0.45)
+                    : scheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+            ),
             child: Row(
               children: [
-                Icon(
-                  isActive
-                      ? Icons.check_circle
-                      : isInstalled
-                      ? Icons.download_done
-                      : Icons.cloud_download_outlined,
-                  size: 16,
+                IconTile(
+                  icon: statusIcon,
                   color: statusColor,
+                  size: 36,
+                  iconSize: 18,
+                  filled: isActive,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              model.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest.withValues(
+                                alpha: 0.7,
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              model.engine,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
                       Text(
-                        '${model.label} · ${model.detail}',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                        model.detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 1),
+                      const SizedBox(height: 5),
                       if (isDownloading)
                         Padding(
-                          padding: const EdgeInsets.only(top: 3, right: 8),
+                          padding: const EdgeInsets.only(right: 8),
                           child: Row(
                             children: [
                               Expanded(
                                 child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(3),
+                                  borderRadius: BorderRadius.circular(999),
                                   child: LinearProgressIndicator(
                                     value: progress,
-                                    minHeight: 4,
+                                    minHeight: 5,
                                   ),
                                 ),
                               ),
@@ -316,7 +537,11 @@ class _ModelRow extends StatelessWidget {
                                 progress == null
                                     ? '…'
                                     : '${(progress! * 100).round()}%',
-                                style: const TextStyle(fontSize: 10),
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
                               ),
                             ],
                           ),
@@ -330,8 +555,9 @@ class _ModelRow extends StatelessWidget {
                               ? 'downloaded'
                               : 'tap to download'}',
                           style: TextStyle(
-                            fontSize: 11,
-                            color: scheme.onSurfaceVariant,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: statusColor,
                           ),
                         ),
                     ],
@@ -385,6 +611,11 @@ class _AddModelUrlDialogState extends State<_AddModelUrlDialog> {
       setState(() => _error = 'Enter a model URL');
       return;
     }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      setState(() => _error = 'Model URL must start with http:// or https://');
+      return;
+    }
     Navigator.pop(context, (
       url: url,
       label: _label.text.trim(),
@@ -394,27 +625,44 @@ class _AddModelUrlDialogState extends State<_AddModelUrlDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('Add model from URL'),
+      title: Row(
+        children: [
+          const IconTile(icon: Icons.link, size: 34, iconSize: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Add model from URL',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+        ],
+      ),
       content: SizedBox(
-        width: 380,
+        width: 420,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Download any model file supported by a registered engine '
-              '(HuggingFace or your own URL). It is saved on-device and '
-              'appears in the model list.',
-              style: TextStyle(fontSize: 12),
+            Text(
+              'Download any model file supported by a registered engine from '
+              'HuggingFace or your own URL. It is saved on-device and appears '
+              'in the catalog.',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.4,
+                color: scheme.onSurfaceVariant,
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             TextField(
               controller: _url,
               decoration: InputDecoration(
                 labelText: 'Model URL',
                 hintText: 'https://huggingface.co/.../model.gguf',
                 errorText: _error,
+                prefixIcon: const Icon(Icons.public, size: 18),
                 border: const OutlineInputBorder(),
                 isDense: true,
               ),
@@ -424,6 +672,7 @@ class _AddModelUrlDialogState extends State<_AddModelUrlDialog> {
               controller: _label,
               decoration: const InputDecoration(
                 labelText: 'Display name (optional)',
+                prefixIcon: Icon(Icons.label_outline, size: 18),
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -467,10 +716,19 @@ Future<void> showModelPicker(BuildContext context, VaniController ctrl) {
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (_) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        child: SingleChildScrollView(child: ModelPicker(ctrl: ctrl)),
+    useSafeArea: true,
+    builder: (sheetContext) => Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: ModelPicker(ctrl: ctrl),
+          ),
+        ),
       ),
     ),
   );

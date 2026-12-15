@@ -118,31 +118,49 @@ class SpectrumView extends StatelessWidget {
     required this.bins,
     this.height = 64,
     this.bands = 32,
+    this.framed = true,
   });
 
   /// Linear magnitude bins (0.0–1.0), typically fftSize/2 values.
   final List<double> bins;
   final double height;
   final int bands;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.vani;
+    final paint = CustomPaint(
+      painter: _SpectrumPainter(
+        bins: bins,
+        bands: bands,
+        color: tokens.dataPrimary,
+      ),
+    );
+    if (!framed) {
+      return SizedBox(height: height, width: double.infinity, child: paint);
+    }
     return Container(
       height: height,
       width: double.infinity,
       decoration: BoxDecoration(
-        color: tokens.chartSurface,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      child: CustomPaint(
-        painter: _SpectrumPainter(
-          bins: bins,
-          bands: bands,
-          color: tokens.dataPrimary,
+        gradient: LinearGradient(
+          colors: [
+            tokens.chartSurface,
+            Color.lerp(tokens.chartSurface, tokens.dataPrimary, 0.05)!,
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Theme.of(
+            context,
+          ).colorScheme.outlineVariant.withValues(alpha: 0.55),
         ),
       ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: paint,
     );
   }
 }
@@ -203,28 +221,47 @@ class ScopeView extends StatelessWidget {
     required this.samples,
     this.height = 72,
     this.color,
+    this.framed = true,
   });
 
   final List<double> samples;
   final double height;
   final Color? color;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.vani;
+    final paint = CustomPaint(
+      painter: _ScopePainter(
+        samples: samples,
+        color: color ?? tokens.dataSecondary,
+      ),
+    );
+    if (!framed) {
+      return SizedBox(height: height, width: double.infinity, child: paint);
+    }
     return Container(
       height: height,
       width: double.infinity,
       decoration: BoxDecoration(
-        color: tokens.chartSurface,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: CustomPaint(
-        painter: _ScopePainter(
-          samples: samples,
-          color: color ?? tokens.dataSecondary,
+        gradient: LinearGradient(
+          colors: [
+            tokens.chartSurface,
+            Color.lerp(tokens.chartSurface, tokens.dataSecondary, 0.05)!,
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Theme.of(
+            context,
+          ).colorScheme.outlineVariant.withValues(alpha: 0.55),
         ),
       ),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: paint,
     );
   }
 }
@@ -239,9 +276,13 @@ class _ScopePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final midY = size.height / 2;
     final gridPaint = Paint()
-      ..color = color.withValues(alpha: 0.2)
+      ..color = color.withValues(alpha: 0.16)
       ..strokeWidth = 1;
     canvas.drawLine(Offset(0, midY), Offset(size.width, midY), gridPaint);
+    for (final frac in [0.25, 0.75]) {
+      final x = size.width * frac;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
 
     if (samples.length < 2) return;
     final linePaint = Paint()
@@ -448,7 +489,7 @@ class DbMeter extends StatelessWidget {
               rms: rms,
               peakHold: peakHold,
               barColor: peak > 0.9 ? tokens.statusCritical : tokens.dataPrimary,
-              trackColor: tokens.chartSurface,
+              trackColor: scheme.surfaceContainerHighest,
               holdColor: scheme.onSurface,
             ),
           ),
@@ -511,9 +552,9 @@ class SpeechRatioBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(3),
+          borderRadius: BorderRadius.circular(999),
           child: SizedBox(
-            height: 6,
+            height: 7,
             child: Row(
               children: [
                 // Min flex 1 on both sides — Expanded(flex: 0) is invalid.
@@ -529,26 +570,34 @@ class SpeechRatioBar extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         Row(
           children: [
             swatch(speechColor),
-            const SizedBox(width: 4),
-            Text(
-              speechLabel,
-              style: TextStyle(
-                fontSize: 11,
-                color: Theme.of(context).hintColor,
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                speechLabel,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
             const SizedBox(width: 12),
             swatch(silenceColor),
-            const SizedBox(width: 4),
-            Text(
-              silenceLabel,
-              style: TextStyle(
-                fontSize: 11,
-                color: Theme.of(context).hintColor,
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                silenceLabel,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],

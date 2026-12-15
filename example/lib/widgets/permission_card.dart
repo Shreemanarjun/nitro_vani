@@ -16,60 +16,95 @@ class PermissionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SectionHeader(icon: Icons.mic_none, title: 'Microphone Permission'),
-            const SizedBox(height: 12),
-            Watch(
-              (context) =>
-                  _PermissionBadge(status: ctrl.permissionStatus.value),
+            SectionHeader(
+              icon: Icons.mic_none,
+              title: 'Microphone',
+              subtitle: 'System capture permission',
+              trailing: IconButton(
+                onPressed: ctrl.checkPermission,
+                icon: const Icon(Icons.refresh, size: 18),
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Re-check permission',
+              ),
             ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: ctrl.checkPermission,
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Check'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: ctrl.requestPermission,
-                    icon: const Icon(Icons.mic, size: 18),
-                    label: const Text('Request'),
-                  ),
-                ),
-              ],
-            ),
+            const SizedBox(height: 14),
             Watch((context) {
               final status = ctrl.permissionStatus.value;
+              final granted = status == plugin.MicPermissionStatus.granted;
               final blocked =
                   status == plugin.MicPermissionStatus.deniedForever ||
                   status == plugin.MicPermissionStatus.restricted ||
                   status == plugin.MicPermissionStatus.denied;
-              if (!blocked) return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: ctrl.openSettings,
-                    icon: const Icon(Icons.settings, size: 18),
-                    label: const Text('Open Settings'),
-                  ),
-                ),
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _PermissionBadge(status: status),
+                  if (!granted) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: ctrl.checkPermission,
+                            icon: const Icon(Icons.refresh, size: 17),
+                            label: const Text('Check'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: ctrl.requestPermission,
+                            icon: const Icon(Icons.mic, size: 17),
+                            label: const Text('Request'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (blocked) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: ctrl.openSettings,
+                          icon: const Icon(Icons.settings, size: 17),
+                          label: const Text('Open Settings'),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    const _PermissionHelp(),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.verified_user_outlined,
+                          size: 15,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            'The app can capture from the selected input.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
               );
             }),
-            // macOS help text
-            const SizedBox(height: 12),
-            const _PermissionHelp(),
           ],
         ),
       ),
@@ -111,20 +146,7 @@ class _PermissionBadge extends StatelessWidget {
         Icons.help_outline,
       ),
     };
-    return Row(
-      children: [
-        Icon(icon, color: color, size: 20),
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: TextStyle(
-            color: color,
-            fontWeight: FontWeight.w600,
-            fontSize: 15,
-          ),
-        ),
-      ],
-    );
+    return StudioPill(icon: icon, label: label, color: color);
   }
 }
 
@@ -165,28 +187,36 @@ class _PermissionHelp extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: context.vani.chartSurface,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.info_outline, color: scheme.primary, size: 18),
-              const SizedBox(width: 8),
+              Icon(Icons.info_outline, color: scheme.primary, size: 16),
+              const SizedBox(width: 7),
               Text(
                 title,
                 style: TextStyle(
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
                   color: scheme.onSurface,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           SelectableText(
             'If microphone access is denied, enable it in:\n$path',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.35,
+              color: scheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),

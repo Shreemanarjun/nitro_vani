@@ -6,6 +6,7 @@ import 'package:textf/textf.dart';
 
 import '../theme.dart';
 import '../vani_controller.dart';
+import 'common.dart';
 
 /// Renders live transcription as a stack of per-utterance cards so it is clear
 /// *which chunk produced which text* and *how long the engine took*: each card
@@ -183,8 +184,10 @@ class _SegmentCard extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -244,8 +247,8 @@ class _PartialCard extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: primary.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: primary.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: primary.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -553,24 +556,16 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
     // markdown string and re-parsing/re-laying-out O(n) text on every partial.
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: tokens.dataPrimary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    Icons.article_outlined,
-                    color: tokens.dataPrimary,
-                    size: 20,
-                  ),
+                const IconTile(
+                  icon: Icons.article_outlined,
+                  size: 40,
+                  iconSize: 21,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -578,12 +573,14 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Markdown Transcript',
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w800),
+                        'Transcript',
+                        style: Theme.of(
+                          context,
+                        ).textTheme.titleLarge?.copyWith(fontSize: 19),
                       ),
+                      const SizedBox(height: 1),
                       Text(
-                        'Tap a chunk’s time to play that moment.',
+                        'Live markdown with clickable audio chunks.',
                         style: TextStyle(
                           color: scheme.onSurfaceVariant,
                           fontSize: 12,
@@ -615,7 +612,7 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
                 }),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             // Metrics: reactive to finals/timing only — NOT to the partial.
             Watch((context) {
               final segs = ctrl.transcriptSegments.value;
@@ -654,10 +651,17 @@ class MarkdownTranscriptWorkspace extends StatelessWidget {
             Expanded(
               child: Container(
                 decoration: BoxDecoration(
-                  color: tokens.chartSurface,
-                  borderRadius: BorderRadius.circular(8),
+                  gradient: LinearGradient(
+                    colors: [
+                      tokens.chartSurface.withValues(alpha: 0.75),
+                      tokens.chartSurface.withValues(alpha: 0.35),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    color: scheme.outlineVariant.withValues(alpha: 0.65),
                   ),
                 ),
                 child: _TranscriptBody(ctrl: ctrl, onChunkTap: _handleChunkTap),
@@ -715,14 +719,15 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
     final baseStyle = TextStyle(
       color: scheme.onSurface,
       fontSize: 15.5,
-      height: 1.85,
+      height: 1.9,
+      letterSpacing: 0.05,
     );
 
     return Scrollbar(
       controller: _scroll,
       child: SingleChildScrollView(
         controller: _scroll,
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -829,9 +834,9 @@ class _NowPlayingBar extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
         decoration: BoxDecoration(
-          color: tokens.dataPrimary.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: tokens.dataPrimary.withValues(alpha: 0.3)),
+          color: tokens.dataPrimary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: tokens.dataPrimary.withValues(alpha: 0.28)),
         ),
         child: Row(
           children: [
@@ -883,16 +888,16 @@ class _TranscriptMetric extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(8),
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.45),
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
         ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+          Icon(icon, size: 14, color: context.vani.dataPrimary),
           const SizedBox(width: 6),
           // Flexible + ellipsis so the chip shrinks instead of overflowing
           // when the transcript panel is narrow.
@@ -924,39 +929,71 @@ class _MarkdownEmptyState extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     // Non-scrolling: it lives inside _TranscriptBody's scroll view, which
     // handles overflow.
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.article_outlined,
-            size: 40,
-            color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+    final tokens = context.vani;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    colors: [
+                      tokens.dataPrimary.withValues(alpha: 0.18),
+                      tokens.dataSecondary.withValues(alpha: 0.08),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  border: Border.all(
+                    color: tokens.dataPrimary.withValues(alpha: 0.18),
+                  ),
+                ),
+                child: Icon(
+                  referenceMode
+                      ? Icons.graphic_eq_rounded
+                      : Icons.article_outlined,
+                  size: 34,
+                  color: tokens.dataPrimary,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                referenceMode
+                    ? 'The bundled reference model is only finding audio chunks.'
+                    : 'Markdown will appear here as words are recognized.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15,
+                  height: 1.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                referenceMode
+                    ? 'Use a real speech-to-text model for more than audio '
+                          'chunks; empty chunks are hidden from the transcript.'
+                    : 'Each transcript chunk includes a visible marker, '
+                          'timestamp range, confidence, and engine latency.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 12.5,
+                  height: 1.45,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            referenceMode
-                ? 'The bundled reference model is only finding audio chunks.'
-                : 'Markdown will appear here as words are recognized.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            referenceMode
-                ? 'Use a real speech-to-text model for more than audio '
-                      'chunks; empty chunks are hidden from the transcript.'
-                : 'Each transcript chunk includes a visible marker, '
-                      'timestamp range, confidence, and engine latency.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
-          ),
-        ],
+        ),
       ),
     );
   }

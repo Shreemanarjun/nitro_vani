@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:nitro_vani/nitro_vani.dart' as plugin;
 import 'package:signals_flutter/signals_flutter.dart';
 
 import '../theme.dart';
@@ -28,95 +29,23 @@ class RecorderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SectionHeader(icon: Icons.graphic_eq, title: 'Recorder'),
-            const SizedBox(height: 8),
-            // Transcription toggle + model status.
-            Watch((context) {
-              final ready = ctrl.modelLoaded.value;
-              final downloading = ctrl.modelDownloadProgress.value;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        ready ? Icons.check_circle : Icons.hourglass_empty,
-                        size: 15,
-                        color: ready
-                            ? context.vani.statusGood
-                            : Theme.of(context).hintColor,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          ready
-                              ? 'Model: ${ctrl.modelKind.value}'
-                              : 'Loading transcription model…',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context).hintColor,
-                          ),
-                        ),
-                      ),
-                      const Text('Transcribe', style: TextStyle(fontSize: 12)),
-                      Switch(
-                        value: ctrl.transcribeWhileRecording.value,
-                        onChanged: (ctrl.isCapturing.value || !ready)
-                            ? null
-                            : (v) => ctrl.transcribeWhileRecording.value = v,
-                      ),
-                    ],
-                  ),
-                  if (downloading != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: LinearProgressIndicator(value: downloading),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${(downloading * 100).round()}%',
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: ctrl.isCapturing.value
-                            ? null
-                            : () => showModelPicker(context, ctrl),
-                        icon: const Icon(Icons.tune, size: 16),
-                        label: const Text('Switch / add model'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            }),
-            const SizedBox(height: 8),
+            const SectionHeader(
+              icon: Icons.graphic_eq,
+              title: 'Recorder',
+              subtitle: 'Pick an input, capture audio, and monitor levels.',
+            ),
+            const SizedBox(height: 16),
+            _ModelPanel(ctrl: ctrl),
+            const SizedBox(height: 14),
             Watch((context) {
               final capturing = ctrl.isCapturing.value;
-              final paused = ctrl.isCapturePaused.value;
-              final saveFile = ctrl.saveToFile.value;
-              final filePath = ctrl.recordingFilePath.value;
-              final chunks = ctrl.pcmChunksReceived.value;
-
               return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Input-device picker (from VaniAudio.getInputDevices).
                   Watch((context) {
                     final devices = ctrl.inputDevices.value;
                     if (devices == null || devices.ids.isEmpty) {
@@ -130,6 +59,11 @@ class RecorderCard extends StatelessWidget {
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Microphone',
+                          prefixIcon: Icon(Icons.mic_none, size: 18),
+                          prefixIconConstraints: BoxConstraints(
+                            minWidth: 38,
+                            minHeight: 18,
+                          ),
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -153,7 +87,6 @@ class RecorderCard extends StatelessWidget {
                       ),
                     );
                   }),
-                  // Sample rate + save-to-file row
                   Row(
                     children: [
                       Expanded(
@@ -161,7 +94,7 @@ class RecorderCard extends StatelessWidget {
                           initialValue: ctrl.selectedSampleRate.value,
                           isExpanded: true,
                           decoration: const InputDecoration(
-                            labelText: 'Sample Rate',
+                            labelText: 'Sample rate',
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
@@ -182,69 +115,190 @@ class RecorderCard extends StatelessWidget {
                                 },
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Column(
-                        children: [
-                          const Text(
-                            'Save file',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          Switch(
-                            value: saveFile,
-                            onChanged: capturing
-                                ? null
-                                : (v) => ctrl.saveToFile.value = v,
-                          ),
-                        ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Watch((context) {
+                          final saveFile = ctrl.saveToFile.value;
+                          return Container(
+                            height: 48,
+                            padding: const EdgeInsets.only(left: 10, right: 4),
+                            decoration: BoxDecoration(
+                              color: context.vani.chartSurface,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .outlineVariant
+                                    .withValues(alpha: 0.9),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.save_alt,
+                                  size: 15,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    'Save file',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 42,
+                                  height: 30,
+                                  child: FittedBox(
+                                    fit: BoxFit.contain,
+                                    child: Switch(
+                                      value: saveFile,
+                                      onChanged: capturing
+                                          ? null
+                                          : (v) => ctrl.saveToFile.value = v,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                ],
+              );
+            }),
+            const SizedBox(height: 14),
+            Watch((context) {
+              final capturing = ctrl.isCapturing.value;
+              final paused = ctrl.isCapturePaused.value;
+              final filePath = ctrl.recordingFilePath.value;
+              final chunks = ctrl.pcmChunksReceived.value;
 
-                  // Status info and debug help
-                  if (!capturing) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: context.vani.chartSurface,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.info_outline,
-                            size: 16,
-                            color: Theme.of(context).hintColor,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Check microphone permission before recording',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context).hintColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+              if (!capturing) {
+                final granted =
+                    ctrl.permissionStatus.value ==
+                    plugin.MicPermissionStatus.granted;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    NoticeBox(
+                      icon: granted
+                          ? Icons.check_circle_outline
+                          : Icons.info_outline,
+                      color: granted ? context.vani.statusGood : null,
+                      message: granted
+                          ? 'Microphone ready — choose an input and start your session.'
+                          : 'Check microphone permission before recording.',
                     ),
-                  ],
-
-                  // Controls
-                  if (!capturing)
+                    const SizedBox(height: 12),
                     SizedBox(
-                      width: double.infinity,
+                      height: 52,
                       child: FilledButton.icon(
                         onPressed: ctrl.startCapture,
                         icon: const Icon(Icons.fiber_manual_record, size: 18),
-                        label: const Text('Start Capture'),
+                        label: const Text(
+                          'Start Capture',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                       ),
-                    )
-                  else ...[
-                    Row(
+                    ),
+                  ],
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Live status row
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: paused
+                              ? context.vani.statusWarning
+                              : context.vani.statusCritical,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Text(
+                        paused ? 'Paused' : 'Recording…',
+                        style: TextStyle(
+                          color: paused
+                              ? context.vani.statusWarning
+                              : context.vani.statusCritical,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '$chunks chunks',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Watch((context) {
+                    final elapsed = ctrl.recordingSeconds.value;
+                    String clock(double secs) {
+                      final m = secs ~/ 60;
+                      final s = (secs % 60).toStringAsFixed(1).padLeft(4, '0');
+                      return '$m:$s';
+                    }
+
+                    return Column(
                       children: [
-                        Expanded(
+                        Text(
+                          'ELAPSED',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.1,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          clock(elapsed),
+                          style: const TextStyle(
+                            fontSize: 40,
+                            fontWeight: FontWeight.w300,
+                            height: 1.05,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    );
+                  }),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 44,
                           child: OutlinedButton.icon(
                             onPressed: () {
                               if (paused) {
@@ -260,190 +314,78 @@ class RecorderCard extends StatelessWidget {
                             label: Text(paused ? 'Resume' : 'Pause'),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: SizedBox(
+                          height: 44,
                           child: FilledButton.icon(
                             onPressed: ctrl.stopCapture,
                             icon: const Icon(Icons.stop, size: 18),
                             label: const Text('Stop'),
                             style: FilledButton.styleFrom(
                               backgroundColor: context.vani.statusCritical,
+                              foregroundColor: Theme.of(
+                                context,
+                              ).colorScheme.onError,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    // Status row
-                    Row(
-                      children: [
-                        Icon(
-                          paused ? Icons.pause_circle : Icons.circle,
-                          size: 12,
-                          color: paused
-                              ? context.vani.statusWarning
-                              : context.vani.statusCritical,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          paused ? 'Paused' : 'Recording…',
-                          style: TextStyle(
-                            color: paused
-                                ? context.vani.statusWarning
-                                : context.vani.statusCritical,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '$chunks chunks',
-                          style: TextStyle(
-                            color: Theme.of(context).hintColor,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  _LiveMonitor(ctrl: ctrl, paused: paused),
+                  if (showInlineTranscript &&
+                      ctrl.transcribeWhileRecording.value &&
+                      ctrl.modelLoaded.value) ...[
                     const SizedBox(height: 12),
-                    // Live visuals — all levels come from the shared C++
-                    // processor (computeLevels); the scope shows raw PCM.
                     Watch((context) {
-                      final elapsed = ctrl.recordingSeconds.value;
-                      final speechSecs = ctrl.speechSeconds.value;
-                      final silenceSecs = (elapsed - speechSecs).clamp(
-                        0.0,
-                        elapsed,
-                      );
-                      final speechPct = elapsed > 0.5
-                          ? (speechSecs / elapsed * 100).round()
-                          : null;
-                      final speech = ctrl.isSpeechActive.value;
-
-                      String clock(double secs) {
-                        final m = secs ~/ 60;
-                        final s = (secs % 60)
-                            .toStringAsFixed(1)
-                            .padLeft(4, '0');
-                        return '$m:$s';
-                      }
-
-                      final tokens = context.vani;
-                      final (statusText, statusColor) = paused
-                          ? ('Paused', tokens.statusWarning)
-                          : speech
-                          ? ('Recording — Voice detected', tokens.statusGood)
-                          : ('Recording — Silence', tokens.silence);
-
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Big elapsed-time clock, like a real recorder.
-                          Center(
-                            child: Text(
-                              clock(elapsed),
-                              style: const TextStyle(
-                                fontSize: 36,
-                                fontWeight: FontWeight.w300,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ),
-                          Center(
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  width: 10,
-                                  height: 10,
-                                  decoration: BoxDecoration(
-                                    color: statusColor,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  statusText,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: statusColor,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          ScopeView(samples: ctrl.scopeSamples.value),
-                          const SizedBox(height: 8),
-                          SpectrumView(bins: ctrl.spectrumBins.value),
-                          const SizedBox(height: 8),
-                          // Bars tinted by the energy VAD: grey = silence.
-                          WaveformBarsView(
-                            levels: ctrl.levelHistory.value,
-                            speechFlags: ctrl.speechHistory.value,
-                            paused: paused,
-                          ),
-                          const SizedBox(height: 8),
-                          DbMeter(
-                            rms: ctrl.rmsLevel.value,
-                            peak: ctrl.peakLevel.value,
-                            peakHold: ctrl.peakHold.value,
-                          ),
-                          const SizedBox(height: 10),
-                          SpeechRatioBar(
-                            speechFraction: elapsed > 0
-                                ? speechSecs / elapsed
-                                : 0,
-                            speechLabel: speechPct == null
-                                ? 'Speech ${clock(speechSecs)}'
-                                : 'Speech ${clock(speechSecs)} ($speechPct%)',
-                            silenceLabel: 'Silence ${clock(silenceSecs)}',
-                          ),
-                          // Live transcription over the capture stream — one
-                          // card per recognized utterance, each showing its
-                          // audio time-range, confidence and transcribe latency.
-                          if (showInlineTranscript &&
-                              ctrl.transcribeWhileRecording.value &&
-                              ctrl.modelLoaded.value) ...[
-                            const SizedBox(height: 10),
-                            Watch((context) {
-                              final compact =
-                                  MediaQuery.sizeOf(context).width < 600;
-                              return TranscriptView(
-                                segments: ctrl.transcriptSegments.value,
-                                partial: ctrl.partialSegment.value,
-                                totalInferenceMs: ctrl.totalInferenceMs.value,
-                                compact: compact,
-                              );
-                            }),
-                          ],
-                        ],
+                      final compact = MediaQuery.sizeOf(context).width < 600;
+                      return TranscriptView(
+                        segments: ctrl.transcriptSegments.value,
+                        partial: ctrl.partialSegment.value,
+                        totalInferenceMs: ctrl.totalInferenceMs.value,
+                        compact: compact,
                       );
                     }),
-                    if (filePath != null) ...[
-                      const SizedBox(height: 4),
-                      Row(
+                  ],
+                  if (filePath != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.vani.chartSurface,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
                         children: [
                           Icon(
                             Icons.save_alt,
                             size: 14,
-                            color: Theme.of(context).hintColor,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                           Expanded(
                             child: Text(
                               fileName(filePath),
                               style: TextStyle(
-                                fontSize: 11,
-                                color: Theme.of(context).hintColor,
+                                fontSize: 11.5,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
                       ),
-                    ],
+                    ),
                   ],
                 ],
               );
@@ -451,6 +393,333 @@ class RecorderCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Model summary + quick model picker trigger + live transcription toggle.
+class _ModelPanel extends StatelessWidget {
+  const _ModelPanel({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    return Watch((context) {
+      final ready = ctrl.modelLoaded.value;
+      final downloading = ctrl.modelDownloadProgress.value;
+      final capturing = ctrl.isCapturing.value;
+      final engine = ctrl.activeEngine.value;
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 12, 8, 10),
+        decoration: BoxDecoration(
+          color: tokens.chartSurface.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                IconTile(
+                  icon: ready ? Icons.auto_awesome : Icons.hourglass_top,
+                  color: ready ? scheme.primary : tokens.statusWarning,
+                  size: 34,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'TRANSCRIPTION MODEL',
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.9,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        ready ? ctrl.modelKind.value : 'Loading model…',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          height: 1.2,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (ready && engine.isNotEmpty)
+                        Text(
+                          'Engine · $engine',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: capturing
+                      ? null
+                      : () => showModelPicker(context, ctrl),
+                  icon: const Icon(Icons.tune, size: 15),
+                  label: const Text('Models', style: TextStyle(fontSize: 12)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+              ],
+            ),
+            if (downloading != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10, right: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: downloading,
+                          minHeight: 5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${(downloading * 100).round()}%',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 6),
+            Divider(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.55),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(
+                  Icons.closed_caption_outlined,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Live transcription',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Transcribe while recording',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 44,
+                  height: 30,
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: Switch(
+                      value: ctrl.transcribeWhileRecording.value,
+                      onChanged: (capturing || !ready)
+                          ? null
+                          : (v) => ctrl.transcribeWhileRecording.value = v,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
+/// Instrument-style live signal panel used during capture.
+class _LiveMonitor extends StatelessWidget {
+  const _LiveMonitor({required this.ctrl, required this.paused});
+
+  final VaniController ctrl;
+  final bool paused;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    return Watch((context) {
+      final elapsed = ctrl.recordingSeconds.value;
+      final speechSecs = ctrl.speechSeconds.value;
+      final silenceSecs = (elapsed - speechSecs).clamp(0.0, elapsed);
+      final speechPct = elapsed > 0.5
+          ? (speechSecs / elapsed * 100).round()
+          : null;
+      final speech = ctrl.isSpeechActive.value;
+
+      String clock(double secs) {
+        final m = secs ~/ 60;
+        final s = (secs % 60).toStringAsFixed(1).padLeft(4, '0');
+        return '$m:$s';
+      }
+
+      final (statusText, statusColor) = paused
+          ? ('Paused', tokens.statusWarning)
+          : speech
+          ? ('Voice detected', tokens.statusGood)
+          : ('Listening', tokens.silence);
+
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: tokens.chartSurface.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.55),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.monitor_heart_outlined,
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'LIVE MONITORS',
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const Spacer(),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: statusColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  statusText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: statusColor,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _MonitorLabel(label: 'OSCILLOSCOPE', color: tokens.dataSecondary),
+            const SizedBox(height: 5),
+            ScopeView(
+              samples: ctrl.scopeSamples.value,
+              height: 66,
+              framed: false,
+            ),
+            const SizedBox(height: 10),
+            _MonitorLabel(label: 'SPECTRUM', color: tokens.dataPrimary),
+            const SizedBox(height: 5),
+            SpectrumView(
+              bins: ctrl.spectrumBins.value,
+              height: 54,
+              framed: false,
+            ),
+            const SizedBox(height: 10),
+            _MonitorLabel(label: 'LEVEL HISTORY', color: tokens.dataPrimary),
+            const SizedBox(height: 5),
+            WaveformBarsView(
+              levels: ctrl.levelHistory.value,
+              speechFlags: ctrl.speechHistory.value,
+              paused: paused,
+              height: 48,
+            ),
+            const SizedBox(height: 12),
+            DbMeter(
+              rms: ctrl.rmsLevel.value,
+              peak: ctrl.peakLevel.value,
+              peakHold: ctrl.peakHold.value,
+            ),
+            const SizedBox(height: 12),
+            SpeechRatioBar(
+              speechFraction: elapsed > 0 ? speechSecs / elapsed : 0,
+              speechLabel: speechPct == null
+                  ? 'Speech ${clock(speechSecs)}'
+                  : 'Speech ${clock(speechSecs)} ($speechPct%)',
+              silenceLabel: 'Silence ${clock(silenceSecs)}',
+            ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
+class _MonitorLabel extends StatelessWidget {
+  const _MonitorLabel({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 3,
+          height: 9,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.75,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
     );
   }
 }

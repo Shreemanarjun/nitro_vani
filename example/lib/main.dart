@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:nitro/nitro.dart';
+import 'package:nitro/nitro.dart' hide Size;
 import 'package:signals_flutter/signals_flutter.dart';
 
 import 'theme.dart';
 import 'vani_controller.dart';
 import 'widgets/common.dart';
+import 'widgets/model_picker.dart';
 import 'widgets/permission_card.dart';
 import 'widgets/player_card.dart';
 import 'widgets/recorder_card.dart';
@@ -80,31 +81,380 @@ class _DemoPageState extends State<DemoPage> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tokens = context.vani;
     return Scaffold(
-      // LayoutBuilder drives responsiveness off the ACTUAL available width, so
-      // panels size to the space they really get. The desktop shell itself
-      // adapts its column count internally (see _DesktopLayout).
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 900;
-            return wide
-                ? _DesktopLayout(
-                    ctrl: _ctrl,
-                    themeMode: widget.themeMode.value,
-                    onToggleTheme: _cycleTheme,
-                  )
-                : _NarrowLayout(
-                    ctrl: _ctrl,
-                    themeMode: widget.themeMode.value,
-                    onToggleTheme: _cycleTheme,
-                  );
-          },
-        ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  scheme.surface,
+                  Color.lerp(
+                    scheme.surface,
+                    tokens.dataPrimary,
+                    isDark ? 0.08 : 0.035,
+                  )!,
+                  scheme.surface,
+                ],
+                stops: const [0, 0.48, 1],
+              ),
+            ),
+          ),
+          Positioned(
+            top: -180,
+            right: -120,
+            child: IgnorePointer(
+              child: Container(
+                width: 440,
+                height: 440,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      tokens.dataPrimary.withValues(
+                        alpha: isDark ? 0.18 : 0.09,
+                      ),
+                      tokens.dataPrimary.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: -220,
+            left: -160,
+            child: IgnorePointer(
+              child: Container(
+                width: 460,
+                height: 460,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      tokens.dataSecondary.withValues(
+                        alpha: isDark ? 0.13 : 0.07,
+                      ),
+                      tokens.dataSecondary.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Column(
+              children: [
+                _StudioHeader(
+                  ctrl: _ctrl,
+                  themeMode: widget.themeMode.value,
+                  onToggleTheme: _cycleTheme,
+                ),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth >= 1180) {
+                        return _ThreeColumnLayout(ctrl: _ctrl);
+                      }
+                      if (constraints.maxWidth >= 760) {
+                        return _TwoColumnLayout(ctrl: _ctrl);
+                      }
+                      return _NarrowLayout(ctrl: _ctrl);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// Top bar
+// ---------------------------------------------------------------------------
+
+class _StudioHeader extends StatelessWidget {
+  const _StudioHeader({
+    required this.ctrl,
+    required this.themeMode,
+    required this.onToggleTheme,
+  });
+
+  final VaniController ctrl;
+  final ThemeMode themeMode;
+  final VoidCallback onToggleTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final (themeIcon, themeLabel) = switch (themeMode) {
+      ThemeMode.system => (Icons.brightness_auto, 'Auto'),
+      ThemeMode.light => (Icons.light_mode, 'Light'),
+      ThemeMode.dark => (Icons.dark_mode, 'Dark'),
+    };
+
+    return Container(
+      height: 76,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: isDark ? 0.72 : 0.82),
+        border: Border(
+          bottom: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 640;
+          return Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF4F46E5), Color(0xFF0D9488)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: tokens.dataPrimary.withValues(alpha: 0.28),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.graphic_eq_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'NitroVani',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.6,
+                        ),
+                      ),
+                      if (!compact) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.dataPrimary.withValues(alpha: 0.11),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: tokens.dataPrimary.withValues(alpha: 0.18),
+                            ),
+                          ),
+                          child: Text(
+                            'STUDIO',
+                            style: TextStyle(
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1,
+                              color: tokens.dataPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (!compact)
+                    Text(
+                      'On-device speech workspace',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 20),
+              if (!compact)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _ModelQuickChip(ctrl: ctrl),
+                  ),
+                )
+              else
+                const Spacer(),
+              const SizedBox(width: 10),
+              _HeaderStatusChip(ctrl: ctrl),
+              const SizedBox(width: 10),
+              Tooltip(
+                message: 'Theme: $themeLabel',
+                child: IconButton.filledTonal(
+                  onPressed: onToggleTheme,
+                  icon: Icon(themeIcon, size: 20),
+                  style: IconButton.styleFrom(fixedSize: const Size(42, 42)),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ModelQuickChip extends StatelessWidget {
+  const _ModelQuickChip({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    return Watch((context) {
+      final loaded = ctrl.modelLoaded.value;
+      final kind = ctrl.modelKind.value;
+      final engine = ctrl.activeEngine.value;
+      final busy = ctrl.isCapturing.value;
+      return Tooltip(
+        message: busy
+            ? 'Stop recording to change models'
+            : 'Open model library',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: busy ? null : () => showModelPicker(context, ctrl),
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              decoration: BoxDecoration(
+                color: tokens.chartSurface.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.7),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    loaded ? Icons.auto_awesome : Icons.hourglass_top,
+                    size: 16,
+                    color: loaded ? scheme.primary : tokens.statusWarning,
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      loaded ? kind : 'Loading model…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (loaded && engine.isNotEmpty) ...[
+                    const SizedBox(width: 7),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        engine,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.expand_more_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _HeaderStatusChip extends StatelessWidget {
+  const _HeaderStatusChip({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Watch((context) {
+      final recording = ctrl.isCapturing.value;
+      final paused = ctrl.isCapturePaused.value;
+      final replaying = ctrl.isReplaying.value;
+      final label = recording
+          ? paused
+                ? 'Paused'
+                : 'Live'
+          : replaying
+          ? 'Playback'
+          : 'Ready';
+      final color = recording
+          ? paused
+                ? context.vani.statusWarning
+                : context.vani.statusCritical
+          : replaying
+          ? context.vani.statusGood
+          : scheme.onSurfaceVariant;
+      final icon = recording
+          ? (paused ? Icons.pause_circle : Icons.fiber_manual_record)
+          : replaying
+          ? Icons.play_circle
+          : Icons.check_circle;
+      return StudioPill(icon: icon, label: label, color: color);
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Responsive layouts
+// ---------------------------------------------------------------------------
 
 class _StatusBanner extends StatelessWidget {
   const _StatusBanner({required this.ctrl});
@@ -117,333 +467,158 @@ class _StatusBanner extends StatelessWidget {
       final loading = ctrl.isLoading.value;
       final err = ctrl.error.value;
       if (err == null && !loading) return const SizedBox.shrink();
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (err != null) ErrorBanner(message: err),
-          if (loading)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: LinearProgressIndicator(),
-            ),
-        ],
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (err != null) ErrorBanner(message: err),
+            if (loading)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: const LinearProgressIndicator(minHeight: 4),
+              ),
+          ],
+        ),
       );
     });
+  }
+}
+
+class _ThreeColumnLayout extends StatelessWidget {
+  const _ThreeColumnLayout({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _StatusBanner(ctrl: ctrl),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 380,
+                  child: ListView(
+                    padding: EdgeInsets.zero,
+                    children: [
+                      RecorderCard(ctrl: ctrl, showInlineTranscript: false),
+                      const SizedBox(height: 16),
+                      PermissionCard(ctrl: ctrl),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 18),
+                Expanded(child: MarkdownTranscriptWorkspace(ctrl: ctrl)),
+                const SizedBox(width: 18),
+                SizedBox(
+                  width: 336,
+                  child: ListView(
+                    padding: EdgeInsets.zero,
+                    children: [
+                      RecordingsCard(ctrl: ctrl),
+                      const SizedBox(height: 16),
+                      _SessionInspector(ctrl: ctrl),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TwoColumnLayout extends StatelessWidget {
+  const _TwoColumnLayout({required this.ctrl});
+
+  final VaniController ctrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _StatusBanner(ctrl: ctrl),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 340,
+                  child: ListView(
+                    padding: const EdgeInsets.only(right: 4),
+                    children: [
+                      RecorderCard(ctrl: ctrl, showInlineTranscript: false),
+                      const SizedBox(height: 16),
+                      PermissionCard(ctrl: ctrl),
+                      const SizedBox(height: 16),
+                      RecordingsCard(ctrl: ctrl),
+                      const SizedBox(height: 16),
+                      _SessionInspector(ctrl: ctrl),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(child: MarkdownTranscriptWorkspace(ctrl: ctrl)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
 class _NarrowLayout extends StatelessWidget {
-  const _NarrowLayout({
-    required this.ctrl,
-    required this.themeMode,
-    required this.onToggleTheme,
-  });
+  const _NarrowLayout({required this.ctrl});
 
   final VaniController ctrl;
-  final ThemeMode themeMode;
-  final VoidCallback onToggleTheme;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-          children: [
-            _TopBar(
-              ctrl: ctrl,
-              themeMode: themeMode,
-              onToggleTheme: onToggleTheme,
-            ),
-            _StatusBanner(ctrl: ctrl),
-            PermissionCard(ctrl: ctrl),
-            const SizedBox(height: 16),
-            RecorderCard(ctrl: ctrl),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 520,
-              child: MarkdownTranscriptWorkspace(ctrl: ctrl),
-            ),
-            const SizedBox(height: 16),
-            RecordingsCard(ctrl: ctrl),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DesktopLayout extends StatelessWidget {
-  const _DesktopLayout({
-    required this.ctrl,
-    required this.themeMode,
-    required this.onToggleTheme,
-  });
-
-  final VaniController ctrl;
-  final ThemeMode themeMode;
-  final VoidCallback onToggleTheme;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        _Sidebar(ctrl: ctrl),
-        Expanded(
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _TopBar(
-                ctrl: ctrl,
-                themeMode: themeMode,
-                onToggleTheme: onToggleTheme,
+              _StatusBanner(ctrl: ctrl),
+              RecorderCard(ctrl: ctrl),
+              const SizedBox(height: 18),
+              SizedBox(
+                height: 560,
+                child: MarkdownTranscriptWorkspace(ctrl: ctrl),
               ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                  child: Column(
-                    children: [
-                      _StatusBanner(ctrl: ctrl),
-                      Expanded(
-                        // Adapt the pane count to the width actually available
-                        // for the content row: a third (recordings) rail only
-                        // when the middle transcript would still be roomy.
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final threeColumn = constraints.maxWidth >= 1000;
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                SizedBox(
-                                  width: 340,
-                                  child: ListView(
-                                    padding: const EdgeInsets.only(right: 12),
-                                    children: [
-                                      RecorderCard(
-                                        ctrl: ctrl,
-                                        showInlineTranscript: false,
-                                      ),
-                                      const SizedBox(height: 16),
-                                      PermissionCard(ctrl: ctrl),
-                                      // Fold the recordings rail in here when
-                                      // there isn't room for a third column.
-                                      if (!threeColumn) ...[
-                                        const SizedBox(height: 16),
-                                        RecordingsCard(ctrl: ctrl),
-                                        const SizedBox(height: 16),
-                                        _SessionInspector(ctrl: ctrl),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                    ),
-                                    child: MarkdownTranscriptWorkspace(
-                                      ctrl: ctrl,
-                                    ),
-                                  ),
-                                ),
-                                if (threeColumn)
-                                  SizedBox(
-                                    width: 320,
-                                    child: ListView(
-                                      padding: const EdgeInsets.only(left: 12),
-                                      children: [
-                                        RecordingsCard(ctrl: ctrl),
-                                        const SizedBox(height: 16),
-                                        _SessionInspector(ctrl: ctrl),
-                                      ],
-                                    ),
-                                  ),
-                              ],
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              const SizedBox(height: 18),
+              PermissionCard(ctrl: ctrl),
+              const SizedBox(height: 18),
+              RecordingsCard(ctrl: ctrl),
+              const SizedBox(height: 18),
+              _SessionInspector(ctrl: ctrl),
             ],
           ),
         ),
-        Container(
-          width: 1,
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
-      ],
-    );
-  }
-}
-
-class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.ctrl});
-
-  final VaniController ctrl;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: 72,
-      color: scheme.surfaceContainerLow,
-      child: Column(
-        children: [
-          const SizedBox(height: 18),
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: scheme.primary,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(Icons.graphic_eq, color: scheme.onPrimary),
-          ),
-          const SizedBox(height: 24),
-          const Spacer(),
-          Watch((context) {
-            final active = ctrl.isCapturing.value;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 18),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: active
-                      ? context.vani.statusCritical
-                      : scheme.outlineVariant,
-                  shape: BoxShape.circle,
-                ),
-              ),
-            );
-          }),
-        ],
       ),
     );
   }
 }
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.ctrl,
-    required this.themeMode,
-    required this.onToggleTheme,
-  });
-
-  final VaniController ctrl;
-  final ThemeMode themeMode;
-  final VoidCallback onToggleTheme;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final (themeIcon, themeLabel) = switch (themeMode) {
-      ThemeMode.system => (Icons.brightness_auto, 'Auto'),
-      ThemeMode.light => (Icons.light_mode, 'Light'),
-      ThemeMode.dark => (Icons.dark_mode, 'Dark'),
-    };
-
-    return Container(
-      height: 76,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Row(
-        children: [
-          Expanded(
-            child: Watch((context) {
-              final recording = ctrl.isCapturing.value;
-              final paused = ctrl.isCapturePaused.value;
-              final title = recording
-                  ? paused
-                        ? 'Recording paused'
-                        : 'Recording session'
-                  : 'NitroVani Studio';
-              final subtitle = ctrl.modelLoaded.value
-                  ? '${ctrl.modelKind.value} ready'
-                  : 'Transcription model loading';
-              return Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              );
-            }),
-          ),
-          _TopBarChip(ctrl: ctrl),
-          const SizedBox(width: 10),
-          Tooltip(
-            message: 'Theme: $themeLabel',
-            child: IconButton.filledTonal(
-              onPressed: onToggleTheme,
-              icon: Icon(themeIcon),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TopBarChip extends StatelessWidget {
-  const _TopBarChip({required this.ctrl});
-
-  final VaniController ctrl;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Watch((context) {
-      final recording = ctrl.isCapturing.value;
-      final replaying = ctrl.isReplaying.value;
-      final label = recording
-          ? 'Live'
-          : replaying
-          ? 'Playback'
-          : 'Ready';
-      final color = recording
-          ? context.vani.statusCritical
-          : replaying
-          ? context.vani.statusGood
-          : scheme.onSurfaceVariant;
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.circle, size: 9, color: color),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(color: color, fontWeight: FontWeight.w800),
-            ),
-          ],
-        ),
-      );
-    });
-  }
-}
+// ---------------------------------------------------------------------------
+// Session insights
+// ---------------------------------------------------------------------------
 
 class _SessionInspector extends StatelessWidget {
   const _SessionInspector({required this.ctrl});
@@ -457,27 +632,64 @@ class _SessionInspector extends StatelessWidget {
       final speech = ctrl.speechSeconds.value;
       final chunks = ctrl.pcmChunksReceived.value;
       final speechPct = elapsed == 0 ? 0 : (speech / elapsed * 100).round();
+      final engine = ctrl.activeEngine.value;
 
       return Card(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SectionHeader(
                 icon: Icons.analytics_outlined,
-                title: 'Session Inspector',
+                title: 'Session insights',
+                subtitle: 'Live capture telemetry',
               ),
               const SizedBox(height: 14),
-              _InspectorRow(label: 'Audio chunks', value: '$chunks'),
-              _InspectorRow(label: 'Speech share', value: '$speechPct%'),
-              _InspectorRow(
-                label: 'Sample rate',
-                value: '${ctrl.selectedSampleRate.value} Hz',
+              Row(
+                children: [
+                  Expanded(
+                    child: _StatTile(
+                      icon: Icons.data_usage_rounded,
+                      label: 'Audio chunks',
+                      value: '$chunks',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _StatTile(
+                      icon: Icons.record_voice_over_outlined,
+                      label: 'Speech share',
+                      value: '$speechPct%',
+                    ),
+                  ),
+                ],
               ),
-              _InspectorRow(
-                label: 'Recordings',
-                value: '${ctrl.recordings.value.length}',
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _StatTile(
+                      icon: Icons.graphic_eq_rounded,
+                      label: 'Sample rate',
+                      value: '${ctrl.selectedSampleRate.value} Hz',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _StatTile(
+                      icon: Icons.library_music_outlined,
+                      label: 'Recordings',
+                      value: '${ctrl.recordings.value.length}',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _StatTile(
+                icon: Icons.memory_rounded,
+                label: 'Active engine',
+                value: engine.isEmpty ? 'None' : engine,
               ),
             ],
           ),
@@ -487,31 +699,60 @@ class _SessionInspector extends StatelessWidget {
   }
 }
 
-class _InspectorRow extends StatelessWidget {
-  const _InspectorRow({required this.label, required this.value});
+class _StatTile extends StatelessWidget {
+  const _StatTile({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
 
+  final IconData icon;
   final String label;
   final String value;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = context.vani;
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: tokens.chartSurface.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontSize: 13,
+          Row(
+            children: [
+              Icon(icon, size: 13, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
+          const SizedBox(height: 5),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
+              fontSize: 16,
               fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),

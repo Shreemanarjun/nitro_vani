@@ -360,11 +360,14 @@ are persisted in app support and restored on launch.
 
 ## Example app
 
-`example/` is a live demo and the test bed: responsive layout (phone → tablet
-two-pane), gradient hero with live status, theme toggle, oscilloscope, spectrum
-analyzer, VAD-tinted waveforms, dB meter, a scrubbable player (tap-to-seek,
-±5 s, speed), device picker, and a live-transcript panel. It bundles a tiny
-reference model so transcription works out of the box.
+`example/` is a production-style studio demo and test bed: responsive
+three-column / two-column / phone layouts, accessible light/dark themes with a
+full-width header, quick model library sheet, live status and session
+telemetry, oscilloscope, spectrum analyzer, VAD-tinted waveforms, dB meter,
+scrubbable replay (tap-to-seek, ±5 s, speed), device picker, and a live
+markdown transcript workspace. It bundles a tiny reference model so
+transcription works out of the box, and supports adding any compatible model
+from a URL or local file.
 
 ---
 

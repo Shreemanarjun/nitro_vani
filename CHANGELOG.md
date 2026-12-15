@@ -33,6 +33,12 @@
 * `VaniSpeech.engineForPath(path)` exposes the extension-based engine routing
   used by `loadModel(path)`; the transcribe.cpp plug-in claims `.gguf` so
   Moonshine/Nemotron models load automatically once registered.
+* Example app UI overhauled into a responsive production studio shell: new
+  theme tokens/typography (accessible light/dark palettes), full-width studio
+  header with quick model switcher and live status, three-column/medium/narrow
+  layouts, instrument-style live monitor panel, redesigned model library
+  bottom sheet with active-model/engine summary, compact permission card,
+  scan-friendly library tiles/replay panel, and session-insight tiles.
 
 ### Fixes
 * `transcribeStream`: a failing `startLiveTranscription` now errors + closes the

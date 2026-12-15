@@ -230,4 +230,22 @@ void main() {
     await tester.pumpWidget(const SizedBox()); // dispose the controller
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('studio layout adapts to medium and narrow viewports', (
+    tester,
+  ) async {
+    for (final size in [const Size(900, 760), const Size(430, 900)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(const MyApp());
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Recorder'), findsOneWidget);
+      expect(find.text('Transcript'), findsOneWidget);
+      expect(find.text('Start Capture'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.binding.setSurfaceSize(null);
+  });
 }
