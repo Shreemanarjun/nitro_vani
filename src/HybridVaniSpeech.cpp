@@ -394,7 +394,16 @@ struct RegisteredEngine {
     void (*unload)(void*) = nullptr;
     char* (*transcribe)(void*, const float*, size_t, const char*) = nullptr;
     void (*free_text)(char*) = nullptr;
+    // ABI 2 optional true-streaming callbacks.
+    void* (*stream_begin)(void*, int, const char*,
+                          VaniSpeechStreamUpdateCallback, void*, char**) =
+        nullptr;
+    void (*stream_feed)(void*, const float*, size_t) = nullptr;
+    void (*stream_finish)(void*) = nullptr;
+    void (*stream_free)(void*) = nullptr;
     bool builtIn = false;
+
+    bool hasStreaming() const { return stream_begin != nullptr; }
 };
 
 std::vector<std::string> parseExtensions(const char* csv) {
@@ -422,7 +431,11 @@ std::vector<std::string> parseExtensions(const char* csv) {
 class EngineRegistry {
 public:
     bool add(const VaniSpeechEngine* e, bool builtIn) {
-        if (!e || e->abi_version != VANI_SPEECH_ENGINE_ABI) return false;
+        if (!e) return false;
+        const uint32_t abi = e->abi_version;
+        if (abi != VANI_SPEECH_ENGINE_ABI && abi != VANI_SPEECH_ENGINE_ABI_V1) {
+            return false;
+        }
         if (!e->name || !e->name[0]) return false;
         if (!e->load || !e->unload || !e->transcribe || !e->free_text) {
             return false;
@@ -434,6 +447,20 @@ public:
         eng.unload = e->unload;
         eng.transcribe = e->transcribe;
         eng.free_text = e->free_text;
+        // Only read the appended ABI-2 fields when the caller's struct actually
+        // has them (a prebuilt ABI-1 plugin struct ends after free_text).
+        if (abi >= VANI_SPEECH_ENGINE_ABI) {
+            eng.stream_begin = e->stream_begin;
+            eng.stream_feed = e->stream_feed;
+            eng.stream_finish = e->stream_finish;
+            eng.stream_free = e->stream_free;
+            const bool anyStream = eng.stream_begin || eng.stream_feed ||
+                                   eng.stream_finish || eng.stream_free;
+            if (anyStream && !(eng.stream_begin && eng.stream_feed &&
+                               eng.stream_finish && eng.stream_free)) {
+                return false;
+            }
+        }
         eng.builtIn = builtIn;
 
         std::lock_guard<std::mutex> lock(_mutex);
@@ -773,10 +800,30 @@ public:
         _liveEmittedUpToMs = 0;
         _liveNewData = false;
         _liveStop.store(false);
+        _liveStreamingEngine = false;
+        _liveStreamError.clear();
+        _liveTotalSamples = 0;
         _transcribing.store(true);
+
+        RegisteredEngine engine;
+        void* handle = nullptr;
+        {
+            std::lock_guard<std::mutex> engineLock(_engineMutex);
+            engine = _activeEngine;
+            handle = _activeHandle;
+        }
         // The worker blocks on _liveCv until data arrives; safe to spawn while
         // holding _mutex (it just waits to acquire the lock we hold).
-        _liveWorker = std::thread(&VaniSpeechImpl::liveWorkerLoop, this);
+        if (engine.hasStreaming() && handle) {
+            _liveStreamingEngine = true;
+            const int feedRate = 16000; // stream_feed always receives 16 kHz float32
+            _liveWorker = std::thread(
+                [this, engine, handle, feedRate, language]() mutable {
+                    liveStreamWorkerLoop(engine, handle, feedRate, language);
+                });
+        } else {
+            _liveWorker = std::thread(&VaniSpeechImpl::liveWorkerLoop, this);
+        }
     }
 
     void feedAudio(const uint8_t* pcm, size_t pcm_length) override {
@@ -788,12 +835,13 @@ public:
             // Copy the borrowed PCM (only valid for this call) and wake the
             // worker. This is the ONLY work done on the caller's thread.
             _liveSamples.insert(_liveSamples.end(), in, in + n);
+            if (_liveStreamingEngine) _liveTotalSamples += n;
             _liveNewData = true;
         }
         _liveCv.notify_one();
     }
 
-    void stopLiveTranscription(NitroError* /*_nitro_err*/,
+    void stopLiveTranscription(NitroError* _nitro_err,
                                int64_t dartPort) override {
         if (!_transcribing.load()) {
             Transcript t{}; // no active session — empty, zero-initialized
@@ -807,8 +855,66 @@ public:
             _liveStop.store(true);
         }
         _liveCv.notify_all();
-        std::thread([this, dartPort] {
+        std::thread([this, dartPort, _nitro_err] {
             joinWorkerOnce();
+
+            bool streaming = false;
+            std::string streamError;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                streaming = _liveStreamingEngine;
+                streamError = _liveStreamError;
+            }
+            if (streaming) {
+                if (!streamError.empty()) {
+                    {
+                        std::lock_guard<std::mutex> lock(_mutex);
+                        _liveSamples.clear();
+                        _liveFinalized.clear();
+                        _liveBaseMs = 0;
+                        _liveEmittedUpToMs = 0;
+                        _liveNewData = false;
+                        _liveStop.store(false);
+                        _liveStreamingEngine = false;
+                        _liveStreamError.clear();
+                        _liveTotalSamples = 0;
+                        _transcribing.store(false);
+                    }
+                    fillError(_nitro_err, "ModelError", streamError);
+                    postNull(dartPort);
+                    return;
+                }
+                std::vector<TranscriptSegment> finalized;
+                int rate = 16000;
+                size_t totalSamples = 0;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    finalized.swap(_liveFinalized);
+                    rate = _liveSampleRate;
+                    totalSamples = _liveTotalSamples;
+                    _liveSamples.clear();
+                    _liveBaseMs = 0;
+                    _liveEmittedUpToMs = 0;
+                    _liveNewData = false;
+                    _liveStop.store(false);
+                    _liveStreamingEngine = false;
+                    _liveStreamError.clear();
+                    _liveTotalSamples = 0;
+                    _transcribing.store(false);
+                }
+                Transcript t;
+                std::string full;
+                for (const auto& s : finalized) {
+                    if (!full.empty()) full += " ";
+                    full += s.text;
+                    t.segments.push_back(s);
+                }
+                t.fullText = full;
+                t.durationMs =
+                    rate > 0 ? (int64_t)totalSamples * 1000 / rate : 0;
+                postRecord(dartPort, t.toNativeBuffer());
+                return;
+            }
 
             std::vector<int16_t> samples;
             int rate;
@@ -859,6 +965,9 @@ public:
                 _liveBaseMs = 0;
                 _liveEmittedUpToMs = 0;
                 _liveStop.store(false);
+                _liveStreamingEngine = false;
+                _liveStreamError.clear();
+                _liveTotalSamples = 0;
                 _transcribing.store(false);
             }
             postRecord(dartPort, t.toNativeBuffer());
@@ -927,6 +1036,104 @@ private:
         t.durationMs =
             sampleRate ? (int64_t)count * 1000 / sampleRate : 0;
         return t;
+    }
+
+    // ── True token-streaming engine path (ABI 2) ──
+
+    static void onStreamUpdate(void* userData, const char* text, int64_t startMs,
+                               int64_t endMs, double confidence, int isFinal) {
+        if (userData) {
+            static_cast<VaniSpeechImpl*>(userData)->handleStreamUpdate(
+                text, startMs, endMs, confidence, isFinal);
+        }
+    }
+
+    // Engine callbacks run synchronously on the live worker thread during
+    // stream_begin/feed/finish. `text` is the full text of the current (or
+    // finalized) segment; VaniSpeech copies it immediately.
+    void handleStreamUpdate(const char* text, int64_t startMs, int64_t endMs,
+                            double confidence, int isFinal) {
+        if (!text) return;
+        const std::string cleaned = trimWhitespace(text);
+        if (cleaned.empty()) return;
+        TranscriptSegment seg;
+        seg.text = cleaned;
+        seg.startMs = startMs;
+        seg.endMs = endMs;
+        seg.confidence = confidence;
+        seg.isFinal = isFinal != 0;
+        const auto now = std::chrono::steady_clock::now();
+        seg.inferenceMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - _liveFeedStartedAt)
+                .count();
+        if (seg.inferenceMs < 0) seg.inferenceMs = 0;
+        if (seg.isFinal) {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _liveFinalized.push_back(seg);
+        }
+        emit_liveSegments(seg.toNativeBuffer());
+    }
+
+    // Dedicated worker for ABI-2 streaming engines: consumes raw 16 kHz PCM
+    // chunks fed by feedAudio(), calls stream_feed(), and lets the engine emit
+    // partial/final segment updates through onStreamUpdate(). On stop it calls
+    // stream_finish() to flush the active trailing segment before freeing the
+    // stream. Engine calls are serialized with one-shot transcribe() by
+    // _engineMutex (never held while waiting on _liveCv or inside callbacks
+    // that re-enter handleStreamUpdate -> _mutex).
+    void liveStreamWorkerLoop(RegisteredEngine engine, void* modelHandle,
+                              int sampleRate, std::string language) {
+        void* stream = nullptr;
+        char* beginError = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_engineMutex);
+            _liveFeedStartedAt = std::chrono::steady_clock::now();
+            stream = engine.stream_begin(modelHandle, sampleRate, language.c_str(),
+                                         &VaniSpeechImpl::onStreamUpdate, this,
+                                         &beginError);
+        }
+        if (!stream) {
+            const std::string msg =
+                beginError ? std::string(beginError)
+                           : "Streaming engine failed to start";
+            std::free(beginError);
+            std::lock_guard<std::mutex> lock(_mutex);
+            _liveStreamError = msg;
+            return;
+        }
+        while (true) {
+            std::vector<int16_t> chunk;
+            {
+                std::unique_lock<std::mutex> lock(_mutex);
+                _liveCv.wait(lock, [this] {
+                    return _liveNewData || _liveStop.load();
+                });
+                if (_liveStop.load() && !_liveNewData) break;
+                if (_liveNewData) {
+                    _liveNewData = false;
+                    chunk.swap(_liveSamples);
+                }
+            }
+            if (!chunk.empty()) {
+                const std::vector<float> pcm =
+                    resampleTo16k(chunk.data(), chunk.size(), sampleRate);
+                if (!pcm.empty()) {
+                    std::lock_guard<std::mutex> lock(_engineMutex);
+                    _liveFeedStartedAt = std::chrono::steady_clock::now();
+                    engine.stream_feed(stream, pcm.data(), pcm.size());
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(_engineMutex);
+            _liveFeedStartedAt = std::chrono::steady_clock::now();
+            engine.stream_finish(stream);
+        }
+        {
+            std::lock_guard<std::mutex> lock(_engineMutex);
+            engine.stream_free(stream);
+        }
     }
 
     // Joins the worker at most once even if the stop-flush thread and the
@@ -1053,6 +1260,11 @@ private:
     std::mutex _joinMutex; // serializes joinWorkerOnce()
     bool _liveNewData = false;
     std::atomic<bool> _liveStop{false};
+    bool _liveStreamingEngine = false;
+    std::string _liveStreamError;
+    size_t _liveTotalSamples = 0;
+    // Worker-thread only (read in onStreamUpdate on the same thread).
+    std::chrono::steady_clock::time_point _liveFeedStartedAt{};
 };
 
 } // namespace

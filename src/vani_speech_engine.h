@@ -57,7 +57,8 @@
 extern "C" {
 #endif
 
-#define VANI_SPEECH_ENGINE_ABI 1u
+#define VANI_SPEECH_ENGINE_ABI 2u
+#define VANI_SPEECH_ENGINE_ABI_V1 1u
 
 #if defined(_WIN32)
 #define VANI_ENGINE_EXPORT __declspec(dllexport)
@@ -65,8 +66,16 @@ extern "C" {
 #define VANI_ENGINE_EXPORT __attribute__((visibility("default"), used))
 #endif
 
+typedef void (*VaniSpeechStreamUpdateCallback)(
+    void* user_data,
+    const char* text,       // full text of the current/final segment (borrowed)
+    int64_t start_ms,       // segment start relative to the stream, ms
+    int64_t end_ms,         // segment end relative to the stream, ms
+    double confidence,      // 0.0-1.0
+    int is_final);          // nonzero commits this segment
+
 typedef struct VaniSpeechEngine {
-  uint32_t abi_version;   // must be VANI_SPEECH_ENGINE_ABI
+  uint32_t abi_version;   // VANI_SPEECH_ENGINE_ABI or VANI_SPEECH_ENGINE_ABI_V1
   const char* name;       // unique id, e.g. "litert"; re-registering replaces
   const char* extensions; // comma-separated, e.g. ".tflite,.lite" ("" = none)
   void* (*load)(const char* model_path, char** error);
@@ -74,11 +83,22 @@ typedef struct VaniSpeechEngine {
   char* (*transcribe)(void* model, const float* pcm16k, size_t count,
                       const char* language);
   void (*free_text)(char* text);
+
+  // ABI 2 — optional true token streaming (all four NULL = not supported).
+  // Returns NULL + malloc'd *error on failure (VaniSpeech frees it).
+  void* (*stream_begin)(void* model, int sample_rate, const char* language,
+                        VaniSpeechStreamUpdateCallback on_update,
+                        void* user_data, char** error);
+  void (*stream_feed)(void* stream, const float* pcm16k, size_t count);
+  void (*stream_finish)(void* stream); // flush + emit final trailing segment
+  void (*stream_free)(void* stream);
 } VaniSpeechEngine;
 
 // Registers (or replaces an external engine of the same name) from the
-// vani_speech native library. Returns 1 on success, 0 on an invalid engine
-// (wrong ABI, missing callbacks/name) or an attempt to replace a built-in.
+// vani_speech native library. Accepts ABI 1 (offline) and ABI 2 (adds optional
+// streaming callbacks). Returns 1 on success, 0 on an invalid engine (wrong
+// ABI, missing callbacks/name, partial streaming set) or an attempt to replace
+// a built-in.
 VANI_ENGINE_EXPORT int vani_speech_engine_register(
     const VaniSpeechEngine* engine);
 

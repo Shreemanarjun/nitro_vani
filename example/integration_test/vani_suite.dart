@@ -960,14 +960,27 @@ void vaniSuite({
         );
         expect(vani.speech.activeEngine, 'mock');
 
-        // Live path calls the same external engine from the worker thread.
+        // Live path uses the ABI-2 streaming callbacks: partial token updates
+        // arrive while feeding, before the stream is stopped.
+        final streamed = <TranscriptSegment>[];
+        final liveSub = vani.speech.liveSegments.listen(streamed.add);
         vani.speech.startLiveTranscription(16000, 'en');
         vani.speech.feedAudio(sinePcm(ms: 300, amplitude: 0.5));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          streamed.where((s) => !s.isFinal),
+          isNotEmpty,
+          reason: 'streaming engine must emit partial text before stop',
+        );
+        expect(streamed.where((s) => s.isFinal), isEmpty);
         vani.speech.feedAudio(Uint8List(16000));
         final live = await vani.speech.stopLiveTranscription();
+        await liveSub.cancel();
         expectCleanTranscript(live);
         expect(live.segments, isNotEmpty);
-        expect(live.fullText, contains('plugin says hi'));
+        expect(live.fullText, 'live token final');
+        expect(streamed.any((s) => s.isFinal), isTrue);
+        expect(live.durationMs, greaterThan(0));
 
         // Unregistering the active engine's model is refused until unloaded.
         expect(vani.speech.unregisterEngine('mock'), isFalse);
@@ -1011,6 +1024,104 @@ void vaniSuite({
             // The OS may keep a mapped shared library locked until exit.
           }
         }
+      }
+    },
+  );
+
+  // Real transcribe.cpp streaming engine (Moonshine Small / Nemotron 3.5).
+  // Skips unless the example's app-support dir has the optional engine library
+  // (built by scripts/build_transcribe_plugin.sh) and at least one model GGUF.
+  vaniTest(
+    'transcribe.cpp engine streams partial text (Moonshine / Nemotron)',
+    () async {
+      final support = (await getApplicationSupportDirectory()).path;
+      final libName = Platform.isMacOS
+          ? 'libvani_transcribe_engine.dylib'
+          : Platform.isWindows
+          ? 'vani_transcribe_engine.dll'
+          : 'libvani_transcribe_engine.so';
+      final libFile = File('$support${Platform.pathSeparator}$libName');
+      final speechFile = File('$support${Platform.pathSeparator}speech16k.wav');
+      if (!libFile.existsSync() || !speechFile.existsSync()) return;
+      final models = <String>[];
+      for (final name in [
+        'moonshine-streaming-small-Q8_0.gguf',
+        'moonshine-streaming-medium-Q8_0.gguf',
+        'nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf',
+      ]) {
+        final f = File('$support${Platform.pathSeparator}$name');
+        if (f.existsSync()) models.add(f.path);
+      }
+      if (models.isEmpty) return;
+
+      final lib = DynamicLibrary.open(libFile.path);
+      final lookup = lib
+          .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
+            'vani_transcribe_engine',
+          );
+      final already = vani.speech.availableEngines.contains('transcribe');
+      if (!already) {
+        expect(vani.speech.registerEngine(lookup().address), isTrue);
+      }
+      try {
+        if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+        final (pcm, rate) = readWavPcm(speechFile.path);
+        for (final model in models) {
+          expect(
+            await vani.speech.loadModelWithEngine('transcribe', model),
+            isTrue,
+          );
+          expect(vani.speech.activeEngine, 'transcribe');
+          final segments = <TranscriptSegment>[];
+          final sub = vani.speech.liveSegments.listen(segments.add);
+          vani.speech.startLiveTranscription(rate, 'en');
+          final step = rate * 100 ~/ 1000 * 2; // 100 ms int16
+          for (var i = 0; i < pcm.length; i += step) {
+            vani.speech.feedAudio(
+              Uint8List.sublistView(pcm, i, math.min(i + step, pcm.length)),
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          for (
+            var i = 0;
+            i < 40 && segments.where((s) => !s.isFinal).isEmpty;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+          final partialBeforeStop = segments.where((s) => !s.isFinal).toList();
+          final transcript = await vani.speech.stopLiveTranscription();
+          await sub.cancel();
+          expect(
+            partialBeforeStop,
+            isNotEmpty,
+            reason:
+                '$model must emit non-final partial updates while feeding '
+                '(segments: ${segments.map((s) => '${s.isFinal}:${s.text}').toList()})',
+          );
+          expectCleanTranscript(transcript);
+          final text = transcript.fullText.toLowerCase();
+          expect(text, contains('quick'), reason: '$model → "$text"');
+          expect(text, contains('fox'), reason: '$model → "$text"');
+          expect(segments.where((s) => s.isFinal), isNotEmpty);
+          expect(transcript.durationMs, greaterThan(0));
+          vani.speech.unloadModel();
+        }
+      } finally {
+        if (vani.speech.isTranscribing) {
+          try {
+            await vani.speech.stopLiveTranscription();
+          } catch (_) {}
+        }
+        if (vani.speech.isModelLoaded) {
+          try {
+            vani.speech.unloadModel();
+          } catch (_) {}
+        }
+        if (!already && vani.speech.availableEngines.contains('transcribe')) {
+          vani.speech.unregisterEngine('transcribe');
+        }
+        if (!already) lib.close();
       }
     },
   );

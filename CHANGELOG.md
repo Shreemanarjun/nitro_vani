@@ -9,6 +9,16 @@
   CocoaPods only for the Patrol test dependency until Patrol supports SPM.
 
 ### Added
+* True token streaming: ABI 2 adds optional `stream_begin/feed/finish/free`
+  engine callbacks; `VaniSpeech.startLiveTranscription` feeds raw PCM directly
+  to streaming engines and emits partial/final segment updates on `liveSegments`
+  without VAD re-transcription.
+* transcribe.cpp streaming engine plug-in example
+  (`example/engines/transcribe/`): Moonshine Streaming Small/Medium (MIT,
+  English) and Nemotron 3.5 ASR Streaming 0.6B (OpenMDW-1.1, 32 locales),
+  build scripts `scripts/fetch_transcribe_cpp.sh` /
+  `scripts/build_transcribe_plugin.sh`, example model picker entries and
+  bundled/test coverage.
 * Pluggable transcription engines: stable C ABI in `src/vani_speech_engine.h`
   with `vani_speech_engine_register` / `vani_speech_engine_unregister`, Dart
   `registerEngine` / `unregisterEngine` / `loadModelWithEngine` /

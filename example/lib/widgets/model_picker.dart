@@ -62,17 +62,17 @@ class ModelPicker extends StatelessWidget {
         }),
         const SizedBox(height: 10),
         Watch((context) {
-          final hasWhisper = ctrl.availableEngines.value.contains('whisper');
-          if (!hasWhisper) {
+          final engines = ctrl.availableEngines.value;
+          final models = kSpeechModels
+              .where((m) => engines.contains(m.engine))
+              .toList();
+          if (models.isEmpty) {
             return Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                'Whisper engine is not included in this build — load a custom '
-                'model file below, or use a whisper-enabled build.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant,
-                ),
+                'No speech engine is available in this build — load a custom '
+                'model file below.',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
             );
           }
@@ -83,7 +83,7 @@ class ModelPicker extends StatelessWidget {
           final busy = ctrl.isCapturing.value;
           return Column(
             children: [
-              for (final m in kWhisperModels)
+              for (final m in models)
                 _ModelRow(
                   model: m,
                   isActive: active == m.id,
@@ -137,7 +137,7 @@ class _ModelRow extends StatelessWidget {
     required this.onDelete,
   });
 
-  final WhisperModel model;
+  final SpeechModel model;
   final bool isActive;
   final bool isInstalled;
   final bool isDownloading;

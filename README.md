@@ -267,13 +267,21 @@ final sub = vani.transcribeStream(
 await vani.startRecording(sampleRate: 16000);
 ```
 
-### Custom engines (LiteRT, ONNX, …)
+### Custom engines (LiteRT, ONNX, transcribe.cpp, …)
 
 External engines implement the ABI in [`src/vani_speech_engine.h`](src/vani_speech_engine.h):
 `load(path, &error)`, `unload(model)`, `transcribe(model, pcm16k, count, language)`
 and `free_text(text)`. VaniSpeech still owns VAD segmentation, timing, live
 streaming, threading and Dart marshaling; the engine only turns one utterance
 of 16 kHz mono float32 audio into text.
+
+**True token streaming (ABI 2):** an engine may also provide
+`stream_begin/stream_feed/stream_finish/stream_free`. When all four are set,
+`startLiveTranscription` bypasses VAD re-transcription and feeds 16 kHz PCM
+chunks directly to the engine; the engine calls its update callback with
+partial (`is_final=0`) and committed (`is_final=1`) segment text, which
+VaniSpeech emits on `liveSegments` as they arrive. Engines without streaming
+callbacks keep the VAD-based live path.
 
 ```c
 // my_litert_engine.c — compile into your app or a separate shared library.
@@ -307,9 +315,35 @@ await vani.speech.loadModel('/models/whisper-tiny.tflite'); // picked by .tflite
 ```
 
 `example/engines/vani_mock_engine.c` is a complete minimal template that the
-E2E suite compiles, registers and drives. A later-registered engine claiming
-an extension (e.g. `.tflite`) wins over built-ins; unknown extensions fall
-back to the default engine.
+E2E suite compiles, registers and drives (including ABI-2 streaming). A
+later-registered engine claiming an extension (e.g. `.tflite`) wins over
+built-ins; unknown extensions fall back to the default engine.
+
+### True streaming with Moonshine and Nemotron (transcribe.cpp plug-in)
+
+The example includes a complete ABI-2 streaming engine plug-in backed by
+[`transcribe.cpp`](https://github.com/handy-computer/transcribe.cpp) (MIT,
+ggml/GGUF):
+
+- **Moonshine Streaming Small / Medium** — MIT, English, true token streaming
+  (`moonshine-streaming-small-Q8_0.gguf` ~199 MB, `moonshine-streaming-medium-Q8_0.gguf` ~296 MB).
+- **Nemotron 3.5 ASR Streaming 0.6B** — OpenMDW-1.1, 32 language-locales,
+  true streaming with token timestamps (`nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf` ~496 MB).
+
+```sh
+scripts/fetch_transcribe_cpp.sh
+scripts/build_transcribe_plugin.sh
+# → example/engines/build/transcribe-plugin/libvani_transcribe_engine.{dylib,so,dll}
+```
+
+The plug-in is a separate shared library so its vendored ggml cannot collide
+with the built-in whisper.cpp ggml. Register it with
+`vani.speech.registerEngine(addr)` from the exported `vani_transcribe_engine`
+symbol or `vani_speech_engine_register()` natively, then select models with
+`loadModelWithEngine('transcribe', modelPath)` (the example app auto-loads
+the plug-in from its app-support directory and offers both models in the
+model picker). The E2E suite exercises real Moonshine Small/Medium and
+Nemotron streams when the plug-in and GGUF files are present in app support.
 
 ---
 

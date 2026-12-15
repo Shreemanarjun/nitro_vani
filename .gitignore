@@ -34,8 +34,10 @@ migrate_working_dir/
 
 # whisper.cpp is vendored on demand by scripts/fetch_whisper.sh (opt-in STT)
 src/third_party/whisper/
+src/third_party/transcribe.cpp/
 *.gguf
 ggml-*.bin
 example/assets/models/*.bin
 .nitrogen_backup_*/
 example/android/.kotlin/
+example/engines/build/

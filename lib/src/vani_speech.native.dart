@@ -15,6 +15,12 @@ part 'vani_speech.g.dart';
 /// [loadModel] picks an engine by registered file extension (e.g. `.bin` →
 /// whisper, `.tflite` → a registered LiteRT engine) and falls back to the
 /// default engine; [loadModelWithEngine] selects one explicitly.
+///
+/// Engines implementing ABI 2 streaming callbacks get true token streaming:
+/// [startLiveTranscription] feeds raw PCM chunks straight into the engine and
+/// the engine's partial/final segment updates are emitted on [liveSegments]
+/// as they arrive (no VAD utterance re-transcription). Engines without
+/// streaming callbacks use the VAD-based live path.
 @NitroModule(
   ios: NativeImpl.cpp,
   android: NativeImpl.cpp,
@@ -84,16 +90,19 @@ abstract class VaniSpeech extends HybridObject {
   // ── Live (streaming) transcription ──
 
   /// Begins a live session at [sampleRate]. Feed audio with [feedAudio];
-  /// partial/final segments arrive on [liveSegments]. Throws if no model is
-  /// loaded or a session is already active.
+  /// partial/final segments arrive on [liveSegments]. Uses the engine's true
+  /// token-streaming callbacks when available (ABI 2), otherwise VAD
+  /// utterance segmentation. Throws if no model is loaded or a session is
+  /// already active.
   void startLiveTranscription(int sampleRate, String language);
 
   /// Feeds a 16-bit mono PCM chunk into the active live session. Segments are
   /// emitted as enough audio accumulates and at utterance boundaries.
   void feedAudio(@zeroCopy Uint8List pcm);
 
-  /// Ends the live session, flushes the final segment, and resolves with the
-  /// complete transcript of everything fed.
+  /// Ends the live session, flushes the engine's final segment (or trailing
+  /// VAD utterance), and resolves with the complete transcript of everything
+  /// fed.
   @nitroNativeAsync
   Future<Transcript> stopLiveTranscription();
 

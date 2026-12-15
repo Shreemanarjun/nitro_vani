@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
 import 'model_catalog.dart';
+import 'transcribe_engine_loader.dart';
 
 /// Last path segment for both `/` and Windows `\\` separators.
 String fileName(String path) => path.split(RegExp(r'[/\\]')).last;
@@ -86,7 +87,7 @@ class VaniController {
   /// Engine backing the active model, or '' when none is loaded.
   final activeEngine = signal('');
 
-  /// Id of the active model: a [kWhisperModels] id, 'custom', 'reference',
+  /// Id of the active model: a [kSpeechModels] id, 'custom', 'reference',
   /// or null when none is loaded.
   final activeModelId = signal<String?>(null);
 
@@ -238,8 +239,10 @@ class VaniController {
       }
     });
     try {
-      availableEngines.value = _vani.speech.availableEngines;
+      await registerTranscribeEngine();
+      if (_disposed) return;
     } catch (_) {}
+    availableEngines.value = _vani.speech.availableEngines;
     await loadInputDevices();
     if (_disposed) return;
     await _loadInitialModel();
@@ -270,7 +273,7 @@ class VaniController {
 
   // ── Model management (switch / download / custom) ──
 
-  Future<File> _modelFile(WhisperModel m) async {
+  Future<File> _modelFile(SpeechModel m) async {
     final dir = await getApplicationSupportDirectory();
     return File(joinPath(dir.path, m.filename));
   }
@@ -286,7 +289,7 @@ class VaniController {
     final dir = await getApplicationSupportDirectory();
     if (_disposed) return;
     final ids = <String>{};
-    for (final m in kWhisperModels) {
+    for (final m in kSpeechModels) {
       final f = File(joinPath(dir.path, m.filename));
       if (f.existsSync() && f.lengthSync() > 1000000) ids.add(m.id);
     }
@@ -326,7 +329,7 @@ class VaniController {
           await loadCustomModel(customPath);
           if (_disposed || modelLoaded.value) return;
         }
-        final m = whisperModelById(activeId);
+        final m = speechModelById(activeId);
         if (m != null && installedModelIds.value.contains(m.id)) {
           await useModel(m);
           if (_disposed || modelLoaded.value) return;
@@ -355,8 +358,12 @@ class VaniController {
       if (_disposed) return;
       // Whisper build: the placeholder is rejected — fetch the default model.
       modelLoaded.value = false;
-      modelKind.value = 'Fetching ${kWhisperModels.first.label}…';
-      unawaited(useModel(kWhisperModels.first));
+      final fallback = kSpeechModels.firstWhere(
+        (m) => availableEngines.value.contains(m.engine),
+        orElse: () => kSpeechModels.first,
+      );
+      modelKind.value = 'Fetching ${fallback.label}…';
+      unawaited(useModel(fallback));
     }
   }
 
@@ -370,10 +377,10 @@ class VaniController {
   }
 
   /// Downloads [m] if needed, loads it, and makes it the active model.
-  Future<void> useModel(WhisperModel m) async {
+  Future<void> useModel(SpeechModel m) async {
     if (_disposed) return;
-    if (!availableEngines.value.contains('whisper')) {
-      error.value = 'Whisper engine is not available in this build';
+    if (!availableEngines.value.contains(m.engine)) {
+      error.value = 'The ${m.engine} engine is not available in this build';
       return;
     }
     if (modelDownloadProgress.value != null) return; // a download is in flight
@@ -444,7 +451,10 @@ class VaniController {
         await refreshInstalledModels();
         if (_disposed) return;
       }
-      final loaded = await _vani.speech.loadModel(file.path);
+      final loaded = await _vani.speech.loadModelWithEngine(
+        m.engine,
+        file.path,
+      );
       _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
@@ -468,7 +478,12 @@ class VaniController {
     if (_disposed) return;
     error.value = null;
     try {
-      final loaded = await _vani.speech.loadModel(path);
+      final useTranscribe =
+          availableEngines.value.contains('transcribe') &&
+          path.toLowerCase().endsWith('.gguf');
+      final loaded = useTranscribe
+          ? await _vani.speech.loadModelWithEngine('transcribe', path)
+          : await _vani.speech.loadModel(path);
       _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
@@ -485,7 +500,7 @@ class VaniController {
   }
 
   /// Deletes a downloaded catalog model. If it was active, unloads it.
-  Future<void> deleteModel(WhisperModel m) async {
+  Future<void> deleteModel(SpeechModel m) async {
     if (_disposed) return;
     final file = await _modelFile(m);
     try {
@@ -505,7 +520,7 @@ class VaniController {
   }
 
   /// Back-compat: the old one-tap "Use Whisper tiny" fetches the default model.
-  Future<void> downloadAndUseWhisper() => useModel(kWhisperModels.first);
+  Future<void> downloadAndUseWhisper() => useModel(kSpeechModels.first);
 
   /// Plays a transcript chunk from the paragraph links. A chunk's timestamps
   /// are ms from the start of [transcriptSourceFile] — the exact recording the
