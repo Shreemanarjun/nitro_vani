@@ -208,6 +208,7 @@ partial file).
 |---|---|
 | `List<String> get availableEngines` | registered engine names (built-ins + plug-ins) |
 | `String get activeEngine` | engine backing the loaded model, or `''` |
+| `String engineForPath(String path)` | engine `loadModel` will pick for a file path (by registered extension, else default) |
 | `bool registerEngine(int engineAddress)` | register an external `VaniSpeechEngine` struct pointer |
 | `bool unregisterEngine(String engineName)` | remove an external engine (unload its model first) |
 | `Future<bool> loadModel(String modelPath)` | load the model using the engine claiming its extension, else the default (`whisper` if built in, else `reference`) |
@@ -340,10 +341,20 @@ The plug-in is a separate shared library so its vendored ggml cannot collide
 with the built-in whisper.cpp ggml. Register it with
 `vani.speech.registerEngine(addr)` from the exported `vani_transcribe_engine`
 symbol or `vani_speech_engine_register()` natively, then select models with
-`loadModelWithEngine('transcribe', modelPath)` (the example app auto-loads
-the plug-in from its app-support directory and offers both models in the
-model picker). The E2E suite exercises real Moonshine Small/Medium and
-Nemotron streams when the plug-in and GGUF files are present in app support.
+`loadModelWithEngine('transcribe', modelPath)`. The plug-in claims `.gguf`, so
+after registration `loadModel(modelPath)` / `engineForPath(modelPath)` route
+GGUF models to `transcribe` automatically. The example app auto-loads the
+plug-in from its app-support directory and offers Moonshine Small/Medium and
+Nemotron in the model picker. The E2E suite exercises real Moonshine
+Small/Medium and Nemotron streams when the plug-in and GGUF files are present
+in app support.
+
+The example model list is also pluggable via `ModelCatalog` in
+`example/lib/model_catalog.dart` (`registerModel` / `unregisterModel` on
+`VaniController`). Users can add any downloadable model through **Add model
+from URL…** (with auto or explicit engine selection), load a local custom
+model file with an explicit engine, and delete user-added models; additions
+are persisted in app support and restored on launch.
 
 ---
 

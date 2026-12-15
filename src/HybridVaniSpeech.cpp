@@ -571,6 +571,15 @@ public:
         return _modelLoaded.load() ? _activeEngineName : std::string();
     }
 
+    std::string engineForPath(const std::string& path) override {
+        const std::string ext = extensionOf(path);
+        RegisteredEngine engine;
+        if (!ext.empty() && registry().findByExtension(ext, engine)) {
+            return engine.name;
+        }
+        return registry().defaultName();
+    }
+
     bool registerEngine(int64_t engineAddress) override {
         if (engineAddress == 0) return false;
         const auto* engine = reinterpret_cast<const VaniSpeechEngine*>(
@@ -593,13 +602,7 @@ public:
 
     void loadModel(const std::string& modelPath, NitroError* _nitro_err,
                    int64_t dartPort) override {
-        const std::string ext = extensionOf(modelPath);
-        RegisteredEngine engine;
-        if (!ext.empty() && registry().findByExtension(ext, engine)) {
-            loadModelWithEngine(engine.name, modelPath, _nitro_err, dartPort);
-            return;
-        }
-        loadModelWithEngine(registry().defaultName(), modelPath, _nitro_err,
+        loadModelWithEngine(engineForPath(modelPath), modelPath, _nitro_err,
                             dartPort);
     }
 

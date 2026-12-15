@@ -48,6 +48,12 @@ public:
         // return { nullptr, 0 };
     }
 
+    std::string engineForPath(const std::string& path) override {
+        // TODO: implement engineForPath
+        throw std::runtime_error("Not implemented: engineForPath");
+        // return "";
+    }
+
     bool registerEngine(int64_t engineAddress) override {
         // TODO: implement registerEngine
         throw std::runtime_error("Not implemented: registerEngine");

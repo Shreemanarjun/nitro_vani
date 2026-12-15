@@ -5,11 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:nitro_vani_example/main.dart';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:nitro_vani/nitro_vani.dart';
+import 'package:nitro_vani_example/model_catalog.dart';
 import 'package:nitro_vani_example/vani_controller.dart';
+import 'package:path_provider/path_provider.dart';
 
 const _referenceMsg =
     'The bundled reference model is only finding audio chunks.';
@@ -28,6 +31,114 @@ void main() {
   test('fileName / joinPath handle platform separators', () {
     expect(joinPath('dir', 'a.wav'), 'dir${Platform.pathSeparator}a.wav');
     expect(fileName(joinPath(joinPath('x', 'y'), 'z.wav')), 'z.wav');
+  });
+
+  test('ModelCatalog is pluggable and user models round-trip', () {
+    final catalog = ModelCatalog.defaults();
+    const custom = SpeechModel(
+      id: 'my-custom-model',
+      label: 'My Model',
+      detail: 'Custom engine model',
+      filename: 'custom.gguf',
+      approxMb: 42,
+      engine: 'transcribe',
+      urlOverride: 'https://example.com/custom.gguf',
+      userAdded: true,
+    );
+    expect(catalog.register(custom), isTrue);
+    expect(catalog.register(custom), isFalse);
+    expect(catalog.byId('my-custom-model'), same(custom));
+    expect(catalog.userAddedModels, contains(custom));
+    final roundTrip = SpeechModel.fromJson(custom.toJson());
+    expect(roundTrip.id, custom.id);
+    expect(roundTrip.engine, 'transcribe');
+    expect(roundTrip.url, 'https://example.com/custom.gguf');
+    expect(roundTrip.userAdded, isTrue);
+    expect(catalog.remove('my-custom-model'), same(custom));
+    expect(catalog.byId('my-custom-model'), isNull);
+  });
+
+  test('any model URL can be downloaded, loaded and removed; custom file '
+      'supports explicit engine', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      if (request.uri.path.endsWith('/missing.model')) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = HttpStatus.ok;
+      request.response.contentLength = 4;
+      request.response.add([1, 2, 3, 4]);
+      await request.response.close();
+    });
+    final ctrl = VaniController();
+    final customFile = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'nitro_vani_custom_${DateTime.now().microsecondsSinceEpoch}.custom',
+    );
+    try {
+      await ctrl.ready;
+      expect(ctrl.availableEngines.value, contains('reference'));
+      expect(
+        await ctrl.addModelFromUrl(url: 'ftp://example.com/x.model'),
+        isNull,
+      );
+      expect(ctrl.error.value, contains('http:// or https://'));
+      expect(
+        await ctrl.addModelFromUrl(
+          url: 'http://127.0.0.1:${server.port}/missing.model',
+          engine: 'reference',
+          id: 'failed-url-model',
+        ),
+        isNull,
+      );
+      expect(ctrl.error.value, contains('failed'));
+      expect(ctrl.modelById('failed-url-model'), isNull);
+      expect(ctrl.models.value.any((m) => m.id == 'failed-url-model'), isFalse);
+      final model = await ctrl.addModelFromUrl(
+        url: 'http://127.0.0.1:${server.port}/tiny.model',
+        label: 'URL Tiny',
+        engine: 'reference',
+        id: 'test-url-model',
+      );
+      expect(model, isNotNull);
+      expect(ctrl.models.value.any((m) => m.id == 'test-url-model'), isTrue);
+      expect(ctrl.modelLoaded.value, isTrue);
+      expect(ctrl.activeModelId.value, 'test-url-model');
+      expect(ctrl.activeEngine.value, 'reference');
+      expect(ctrl.installedModelIds.value, contains('test-url-model'));
+
+      await ctrl.deleteModel(model!);
+      expect(ctrl.modelById('test-url-model'), isNull);
+      expect(ctrl.models.value.any((m) => m.id == 'test-url-model'), isFalse);
+      expect(ctrl.modelLoaded.value, isFalse);
+
+      customFile.writeAsBytesSync([9, 8, 7]);
+      await ctrl.loadCustomModel(customFile.path, engine: 'reference');
+      expect(ctrl.modelLoaded.value, isTrue);
+      expect(ctrl.activeModelId.value, 'custom');
+      expect(ctrl.activeEngine.value, 'reference');
+      final pref = File(
+        '${(await getApplicationSupportDirectory()).path}'
+        '${Platform.pathSeparator}model_pref.json',
+      );
+      expect(pref.existsSync(), isTrue);
+      final prefJson = jsonDecode(pref.readAsStringSync()) as Map;
+      expect(prefJson['activeId'], 'custom');
+      expect(prefJson['customPath'], customFile.path);
+      expect(prefJson['customEngine'], 'reference');
+    } finally {
+      ctrl.dispose();
+      await server.close(force: true);
+      if (customFile.existsSync()) customFile.deleteSync();
+      final vani = NitroVani.instance;
+      if (vani.speech.isModelLoaded) {
+        try {
+          vani.speech.unloadModel();
+        } catch (_) {}
+      }
+    }
   });
 
   test(

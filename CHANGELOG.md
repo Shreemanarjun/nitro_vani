@@ -25,8 +25,14 @@
   `listEngines` (`availableEngines`) / `activeEngine`. Built-in `reference`
   (always) and `whisper` (when compiled) engines; extension-based engine
   selection for `.tflite`/other models; example mock plug-in + E2E tests.
-* Example model picker accepts `.tflite`/`.lite` files and shows available
-  engines and the active engine.
+* Example model picker accepts custom model files (including `.tflite`/`.gguf`/
+  `.onnx`, etc.) with auto or explicit engine selection, shows available
+  engines and the active engine, and lets users add any model from an HTTP(S)
+  URL. Added a pluggable `ModelCatalog` with persisted user-added models,
+  failure rollback, and custom-engine preference restore.
+* `VaniSpeech.engineForPath(path)` exposes the extension-based engine routing
+  used by `loadModel(path)`; the transcribe.cpp plug-in claims `.gguf` so
+  Moonshine/Nemotron models load automatically once registered.
 
 ### Fixes
 * `transcribeStream`: a failing `startLiveTranscription` now errors + closes the

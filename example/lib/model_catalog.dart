@@ -8,6 +8,7 @@ class SpeechModel {
     required this.approxMb,
     this.engine = 'whisper',
     this.urlOverride,
+    this.userAdded = false,
   });
 
   /// Stable id used for persistence and active-model tracking.
@@ -31,9 +32,34 @@ class SpeechModel {
   /// Direct download URL; defaults to the curated whisper.cpp repo.
   final String? urlOverride;
 
+  /// True for models registered at runtime by the user/app (persisted).
+  final bool userAdded;
+
   String get url =>
       urlOverride ??
       'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$filename';
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'label': label,
+    'detail': detail,
+    'filename': filename,
+    'approxMb': approxMb,
+    'engine': engine,
+    'url': urlOverride,
+    'userAdded': userAdded,
+  };
+
+  static SpeechModel fromJson(Map<String, dynamic> json) => SpeechModel(
+    id: json['id'] as String,
+    label: json['label'] as String? ?? json['id'] as String,
+    detail: json['detail'] as String? ?? 'Downloaded model',
+    filename: json['filename'] as String,
+    approxMb: (json['approxMb'] as num?)?.toInt() ?? 0,
+    engine: json['engine'] as String? ?? 'whisper',
+    urlOverride: json['url'] as String?,
+    userAdded: json['userAdded'] as bool? ?? true,
+  );
 }
 
 /// Curated models offered by the demo: built-in whisper.cpp models plus true
@@ -106,4 +132,41 @@ SpeechModel? speechModelById(String? id) {
     if (m.id == id) return m;
   }
   return null;
+}
+
+/// Pluggable model registry used by the example app. Apps can register extra
+/// [SpeechModel]s at runtime (or let users add HuggingFace/custom URLs), and
+/// downloaded files can then be loaded through their chosen engine.
+class ModelCatalog {
+  ModelCatalog({Iterable<SpeechModel> initial = const []}) {
+    for (final m in initial) {
+      _models[m.id] = m;
+    }
+  }
+
+  factory ModelCatalog.defaults() => ModelCatalog(initial: kSpeechModels);
+
+  final Map<String, SpeechModel> _models = {};
+
+  List<SpeechModel> get models => List.unmodifiable(_models.values);
+
+  List<SpeechModel> get userAddedModels =>
+      _models.values.where((m) => m.userAdded).toList(growable: false);
+
+  SpeechModel? byId(String? id) => id == null ? null : _models[id];
+
+  bool contains(String id) => _models.containsKey(id);
+
+  bool register(SpeechModel model) {
+    if (_models.containsKey(model.id)) return false;
+    _models[model.id] = model;
+    return true;
+  }
+
+  bool upsert(SpeechModel model) {
+    _models[model.id] = model;
+    return true;
+  }
+
+  SpeechModel? remove(String id) => _models.remove(id);
 }

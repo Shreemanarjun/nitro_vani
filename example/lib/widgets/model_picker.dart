@@ -7,20 +7,110 @@ import '../theme.dart';
 import '../vani_controller.dart';
 import 'common.dart';
 
-/// Model switcher: pick/download one of the curated whisper models, delete a
-/// downloaded one, or load a custom model file. Usable inline or in a sheet.
+/// Model switcher: pick/download a catalog model, add one from any URL, delete
+/// a downloaded/user-added one, or load a custom model file. Inline or sheet.
 class ModelPicker extends StatelessWidget {
   const ModelPicker({super.key, required this.ctrl});
 
   final VaniController ctrl;
 
+  Future<String?> _chooseEngine(BuildContext context, String title) async {
+    final engines = ctrl.availableEngines.value;
+    var selected = 'auto';
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(title),
+          content: SizedBox(
+            width: 340,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Auto picks the engine from the native file-extension '
+                  'registry. Choose an engine manually for any other model '
+                  'format.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: selected,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Engine',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'auto',
+                      child: Text('Auto (by file extension)'),
+                    ),
+                    for (final e in engines)
+                      DropdownMenuItem(value: e, child: Text(e)),
+                  ],
+                  onChanged: (v) => setState(() => selected = v ?? 'auto'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, selected),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickCustom(BuildContext context) async {
+    final engine = await _chooseEngine(context, 'Load custom model file');
+    if (engine == null || !context.mounted) return;
     const group = XTypeGroup(
       label: 'Speech model',
-      extensions: ['bin', 'gguf', 'tflite', 'lite', 'model'],
+      extensions: [
+        'bin',
+        'gguf',
+        'tflite',
+        'lite',
+        'model',
+        'onnx',
+        'ort',
+        'mnn',
+        'task',
+        'nemo',
+      ],
     );
     final file = await openFile(acceptedTypeGroups: [group]);
-    if (file != null) await ctrl.loadCustomModel(file.path);
+    if (file != null) {
+      await ctrl.loadCustomModel(
+        file.path,
+        engine: engine == 'auto' ? null : engine,
+      );
+    }
+  }
+
+  Future<void> _pickUrl(BuildContext context) async {
+    final result =
+        await showDialog<({String url, String label, String engine})>(
+          context: context,
+          builder: (ctx) =>
+              _AddModelUrlDialog(engines: ctrl.availableEngines.value),
+        );
+    if (result == null) return;
+    await ctrl.addModelFromUrl(
+      url: result.url,
+      label: result.label,
+      engine: result.engine == 'auto' ? null : result.engine,
+    );
   }
 
   @override
@@ -63,7 +153,7 @@ class ModelPicker extends StatelessWidget {
         const SizedBox(height: 10),
         Watch((context) {
           final engines = ctrl.availableEngines.value;
-          final models = kSpeechModels
+          final models = ctrl.models.value
               .where((m) => engines.contains(m.engine))
               .toList();
           if (models.isEmpty) {
@@ -92,7 +182,7 @@ class ModelPicker extends StatelessWidget {
                   progress: downloadingId == m.id ? progress : null,
                   disabled: busy || (downloadingId != null),
                   onUse: () => ctrl.useModel(m),
-                  onDelete: installed.contains(m.id)
+                  onDelete: installed.contains(m.id) || m.userAdded
                       ? () => ctrl.deleteModel(m)
                       : null,
                 ),
@@ -103,21 +193,32 @@ class ModelPicker extends StatelessWidget {
         Watch((context) {
           final busy = ctrl.isCapturing.value;
           final isCustom = ctrl.activeModelId.value == 'custom';
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: busy ? null : () => _pickCustom(context),
-              icon: const Icon(Icons.folder_open, size: 16),
-              label: Text(
-                isCustom
-                    ? 'Custom model loaded — pick another'
-                    : 'Load custom model file…',
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextButton.icon(
+                onPressed: busy ? null : () => _pickCustom(context),
+                icon: const Icon(Icons.folder_open, size: 16),
+                label: Text(
+                  isCustom
+                      ? 'Custom model loaded — pick another'
+                      : 'Load custom model file…',
+                ),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                ),
               ),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
+              TextButton.icon(
+                onPressed: busy ? null : () => _pickUrl(context),
+                icon: const Icon(Icons.link, size: 16),
+                label: const Text('Add model from URL…'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                ),
               ),
-            ),
+            ],
           );
         }),
       ],
@@ -222,7 +323,7 @@ class _ModelRow extends StatelessWidget {
                         )
                       else
                         Text(
-                          '${model.approxMb} MB · '
+                          '${model.approxMb > 0 ? '${model.approxMb} MB · ' : ''}'
                           '${isActive
                               ? 'active'
                               : isInstalled
@@ -252,6 +353,110 @@ class _ModelRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _AddModelUrlDialog extends StatefulWidget {
+  const _AddModelUrlDialog({required this.engines});
+
+  final List<String> engines;
+
+  @override
+  State<_AddModelUrlDialog> createState() => _AddModelUrlDialogState();
+}
+
+class _AddModelUrlDialogState extends State<_AddModelUrlDialog> {
+  final _url = TextEditingController();
+  final _label = TextEditingController();
+  String _engine = 'auto';
+  String? _error;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _label.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final url = _url.text.trim();
+    if (url.isEmpty) {
+      setState(() => _error = 'Enter a model URL');
+      return;
+    }
+    Navigator.pop(context, (
+      url: url,
+      label: _label.text.trim(),
+      engine: _engine,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add model from URL'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Download any model file supported by a registered engine '
+              '(HuggingFace or your own URL). It is saved on-device and '
+              'appears in the model list.',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _url,
+              decoration: InputDecoration(
+                labelText: 'Model URL',
+                hintText: 'https://huggingface.co/.../model.gguf',
+                errorText: _error,
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _label,
+              decoration: const InputDecoration(
+                labelText: 'Display name (optional)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _engine,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Engine',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem(
+                  value: 'auto',
+                  child: Text('Auto (by file extension)'),
+                ),
+                for (final e in widget.engines)
+                  DropdownMenuItem(value: e, child: Text(e)),
+              ],
+              onChanged: (v) => setState(() => _engine = v ?? 'auto'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Download & load')),
+      ],
     );
   }
 }

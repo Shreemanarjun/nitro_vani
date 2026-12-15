@@ -241,7 +241,7 @@ void transcribeStreamFree(void* streamHandle) {
 const VaniSpeechEngine kTranscribeEngine = {
     VANI_SPEECH_ENGINE_ABI,
     "transcribe",
-    "",
+    ".gguf",
     transcribeLoad,
     transcribeUnload,
     transcribeOneShot,

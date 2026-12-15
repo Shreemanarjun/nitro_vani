@@ -30,10 +30,24 @@ typedef Recording = ({
 
 class VaniController {
   VaniController() {
-    unawaited(_init());
+    models.value = _catalog.models;
+    unawaited(
+      _init().whenComplete(() {
+        if (!_ready.isCompleted) _ready.complete();
+      }),
+    );
   }
 
   final _vani = plugin.NitroVani.instance;
+  final _ready = Completer<void>();
+
+  /// Completes when initial startup work (permissions, engines, models,
+  /// recordings) has finished or the controller was disposed.
+  Future<void> get ready => _ready.future;
+
+  /// Pluggable model registry (built-in catalog + runtime/user-added models).
+  final _catalog = ModelCatalog.defaults();
+  final models = signal<List<SpeechModel>>(const []);
 
   // --- Permission ---
   final permissionStatus = signal<plugin.MicPermissionStatus>(
@@ -245,6 +259,8 @@ class VaniController {
     availableEngines.value = _vani.speech.availableEngines;
     await loadInputDevices();
     if (_disposed) return;
+    await _loadUserModels();
+    if (_disposed) return;
     await _loadInitialModel();
     if (_disposed) return;
     _recordingsDir = await _getRecordingsDir();
@@ -271,7 +287,26 @@ class VaniController {
     });
   }
 
-  // ── Model management (switch / download / custom) ──
+  // ── Model management (pluggable catalog / download / custom) ──
+
+  /// Registers (or replaces) a model in the pluggable catalog at runtime.
+  /// User-added models are persisted across launches.
+  void registerModel(SpeechModel model) {
+    _catalog.upsert(model);
+    models.value = _catalog.models;
+    if (model.userAdded) unawaited(_saveUserModels());
+  }
+
+  /// Removes a model from the runtime catalog (does not delete its file).
+  bool unregisterModel(String id) {
+    final removed = _catalog.remove(id);
+    if (removed == null) return false;
+    models.value = _catalog.models;
+    if (removed.userAdded) unawaited(_saveUserModels());
+    return true;
+  }
+
+  SpeechModel? modelById(String id) => _catalog.byId(id);
 
   Future<File> _modelFile(SpeechModel m) async {
     final dir = await getApplicationSupportDirectory();
@@ -283,16 +318,54 @@ class VaniController {
     return File(joinPath(dir.path, 'model_pref.json'));
   }
 
+  Future<File> _userModelsFile() async {
+    final dir = await getApplicationSupportDirectory();
+    return File(joinPath(dir.path, 'user_models.json'));
+  }
+
+  bool _modelFileReady(File file, SpeechModel m) {
+    if (!file.existsSync()) return false;
+    return m.userAdded ? file.lengthSync() > 0 : file.lengthSync() > 1000000;
+  }
+
+  Future<void> _loadUserModels() async {
+    if (_disposed) return;
+    try {
+      final file = await _userModelsFile();
+      if (_disposed || !file.existsSync()) return;
+      final data = jsonDecode(await file.readAsString());
+      if (_disposed || data is! List) return;
+      for (final raw in data) {
+        if (raw is! Map<String, dynamic>) continue;
+        final model = SpeechModel.fromJson(raw);
+        if (model.userAdded) _catalog.upsert(model);
+      }
+      models.value = _catalog.models;
+    } catch (_) {}
+  }
+
+  Future<void> _saveUserModels() async {
+    if (_disposed) return;
+    try {
+      final file = await _userModelsFile();
+      await file.writeAsString(
+        jsonEncode(_catalog.userAddedModels.map((m) => m.toJson()).toList()),
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
   /// Rescans which catalog models are downloaded on this device.
   Future<void> refreshInstalledModels() async {
     if (_disposed) return;
     final dir = await getApplicationSupportDirectory();
     if (_disposed) return;
     final ids = <String>{};
-    for (final m in kSpeechModels) {
+    for (final m in _catalog.models) {
       final f = File(joinPath(dir.path, m.filename));
-      if (f.existsSync() && f.lengthSync() > 1000000) ids.add(m.id);
+      if (_modelFileReady(f, m)) ids.add(m.id);
     }
+    if (_disposed) return;
     installedModelIds.value = ids;
   }
 
@@ -303,6 +376,10 @@ class VaniController {
         jsonEncode({
           'activeId': activeModelId.value,
           'customPath': customModelPath.value,
+          'customEngine':
+              customModelPath.value == null || activeEngine.value.isEmpty
+              ? null
+              : activeEngine.value,
         }),
       );
     } catch (_) {}
@@ -323,13 +400,19 @@ class VaniController {
         if (_disposed) return;
         final activeId = data['activeId'] as String?;
         final customPath = data['customPath'] as String?;
+        final customEngine = (data['customEngine'] as String?)?.trim();
         if (activeId == 'custom' &&
             customPath != null &&
             File(customPath).existsSync()) {
-          await loadCustomModel(customPath);
+          await loadCustomModel(
+            customPath,
+            engine: (customEngine != null && customEngine.isNotEmpty)
+                ? customEngine
+                : null,
+          );
           if (_disposed || modelLoaded.value) return;
         }
-        final m = speechModelById(activeId);
+        final m = _catalog.byId(activeId);
         if (m != null && installedModelIds.value.contains(m.id)) {
           await useModel(m);
           if (_disposed || modelLoaded.value) return;
@@ -358,9 +441,12 @@ class VaniController {
       if (_disposed) return;
       // Whisper build: the placeholder is rejected — fetch the default model.
       modelLoaded.value = false;
-      final fallback = kSpeechModels.firstWhere(
+      final candidates = _catalog.models.isEmpty
+          ? kSpeechModels
+          : _catalog.models;
+      final fallback = candidates.firstWhere(
         (m) => availableEngines.value.contains(m.engine),
-        orElse: () => kSpeechModels.first,
+        orElse: () => candidates.first,
       );
       modelKind.value = 'Fetching ${fallback.label}…';
       unawaited(useModel(fallback));
@@ -388,7 +474,7 @@ class VaniController {
     final file = await _modelFile(m);
     if (_disposed) return;
     try {
-      if (!file.existsSync() || file.lengthSync() < 1000000) {
+      if (!_modelFileReady(file, m)) {
         downloadingModelId.value = m.id;
         modelDownloadProgress.value = 0;
         final client = HttpClient();
@@ -471,27 +557,98 @@ class VaniController {
     }
   }
 
-  /// Loads a user-provided model from any path. The native plugin picks a
-  /// registered engine by file extension (e.g. whisper for `.bin`/`.gguf`, a
-  /// registered LiteRT engine for `.tflite`), else the default engine.
-  Future<void> loadCustomModel(String path) async {
+  /// Downloads and registers a model from any HTTP(S) URL. If [engine] is
+  /// omitted, the native engine registry picks it from the URL's file
+  /// extension via [VaniSpeech.engineForPath] (e.g. `.gguf` → transcribe when
+  /// the plug-in is registered). The model is persisted for next launch.
+  Future<SpeechModel?> addModelFromUrl({
+    required String url,
+    String? label,
+    String? engine,
+    String? id,
+  }) async {
+    if (_disposed) return null;
+    error.value = null;
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      error.value = 'Model URL must start with http:// or https://';
+      return null;
+    }
+    final rawName = fileName(uri.path);
+    if (rawName.isEmpty) {
+      error.value = 'Model URL must end with a file name';
+      return null;
+    }
+    final engineName = (engine != null && engine.trim().isNotEmpty)
+        ? engine.trim()
+        : _vani.speech.engineForPath(rawName);
+    if (!availableEngines.value.contains(engineName)) {
+      error.value = 'Engine “$engineName” is not available in this build';
+      return null;
+    }
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final modelId = (id != null && id.trim().isNotEmpty)
+        ? id.trim()
+        : 'user-$stamp';
+    if (_catalog.contains(modelId)) {
+      error.value = 'A model with id “$modelId” already exists';
+      return null;
+    }
+    final safeName = rawName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final model = SpeechModel(
+      id: modelId,
+      label: (label != null && label.trim().isNotEmpty)
+          ? label.trim()
+          : rawName,
+      detail: 'Downloaded · $engineName',
+      filename: 'user-$stamp-$safeName',
+      approxMb: 0,
+      engine: engineName,
+      urlOverride: uri.toString(),
+      userAdded: true,
+    );
+    registerModel(model);
+    await useModel(model);
+    if (_disposed) return null;
+    final failed =
+        error.value != null ||
+        !modelLoaded.value ||
+        activeModelId.value != model.id;
+    if (failed) {
+      _catalog.remove(model.id);
+      models.value = _catalog.models;
+      await _saveUserModels();
+      final file = await _modelFile(model);
+      try {
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+      if (_disposed) return null;
+      error.value ??= 'Model “${model.label}” was not loaded';
+      return null;
+    }
+    return model;
+  }
+
+  /// Loads a user-provided model from any path. When [engine] is omitted the
+  /// native plugin picks a registered engine by file extension
+  /// (e.g. whisper for `.bin`, transcribe for `.gguf`), else the default.
+  Future<void> loadCustomModel(String path, {String? engine}) async {
     if (_disposed) return;
     error.value = null;
     try {
-      final useTranscribe =
-          availableEngines.value.contains('transcribe') &&
-          path.toLowerCase().endsWith('.gguf');
-      final loaded = useTranscribe
-          ? await _vani.speech.loadModelWithEngine('transcribe', path)
+      final selected = engine?.trim();
+      final loaded = (selected != null && selected.isNotEmpty)
+          ? await _vani.speech.loadModelWithEngine(selected, path)
           : await _vani.speech.loadModel(path);
       _unloadIfDisposed(loaded);
       if (_disposed) return;
       modelLoaded.value = loaded;
-      final engine = _vani.speech.activeEngine;
+      final active = _vani.speech.activeEngine;
       modelKind.value =
-          'Custom · ${fileName(path)}${engine.isEmpty ? '' : ' · $engine'}';
+          'Custom · ${fileName(path)}${active.isEmpty ? '' : ' · $active'}';
       activeModelId.value = 'custom';
-      activeEngine.value = engine;
+      activeEngine.value = active;
       customModelPath.value = path;
       await _saveModelPref();
     } catch (e) {
@@ -500,6 +657,7 @@ class VaniController {
   }
 
   /// Deletes a downloaded catalog model. If it was active, unloads it.
+  /// User-added models are also removed from the persisted catalog.
   Future<void> deleteModel(SpeechModel m) async {
     if (_disposed) return;
     final file = await _modelFile(m);
@@ -507,6 +665,12 @@ class VaniController {
       if (file.existsSync()) file.deleteSync();
     } catch (_) {}
     if (_disposed) return;
+    if (m.userAdded) {
+      _catalog.remove(m.id);
+      models.value = _catalog.models;
+      await _saveUserModels();
+      if (_disposed) return;
+    }
     await refreshInstalledModels();
     if (_disposed) return;
     if (activeModelId.value == m.id) {
@@ -1245,6 +1409,7 @@ class VaniController {
     replayDurationMs.dispose();
     recordings.dispose();
     modelLoaded.dispose();
+    models.dispose();
     modelKind.dispose();
     availableEngines.dispose();
     activeEngine.dispose();

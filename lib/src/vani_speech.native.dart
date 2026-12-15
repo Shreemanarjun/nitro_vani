@@ -42,6 +42,11 @@ abstract class VaniSpeech extends HybridObject {
   /// loaded.
   String get activeEngine;
 
+  /// Returns the engine [loadModel] will use for [path]: the registered engine
+  /// claiming its file extension, otherwise the default engine. Useful for
+  /// deciding how to load a user-supplied or downloaded model file.
+  String engineForPath(String path);
+
   /// Registers (or replaces) an external engine from a pointer to a native
   /// `VaniSpeechEngine` struct (see `src/vani_speech_engine.h`). Returns false
   /// for a null/invalid struct or an attempt to replace a built-in engine.

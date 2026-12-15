@@ -870,6 +870,10 @@ void vaniSuite({
       expect(engines.toSet().length, engines.length, reason: 'unique names');
       expect(vani.speech.activeEngine, '');
       expect(vani.speech.unregisterEngine('reference'), isFalse);
+      expect(
+        engines,
+        contains(vani.speech.engineForPath('model.unknown-extension')),
+      );
 
       expect(
         await vani.speech.loadModelWithEngine(
@@ -919,6 +923,8 @@ void vaniSuite({
         1,
         reason: 're-registering replaces instead of duplicating',
       );
+      expect(vani.speech.engineForPath('/models/anything.mock'), 'mock');
+      expect(vani.speech.engineForPath('/models/anything.fake'), 'mock');
       final modelDir = tmpPath('engine_dir.mock');
       try {
         final modelPath = tmpPath('engine_model.mock');
@@ -999,6 +1005,7 @@ void vaniSuite({
 
         expect(vani.speech.unregisterEngine('mock'), isTrue);
         expect(vani.speech.availableEngines, isNot(contains('mock')));
+        expect(vani.speech.engineForPath('/models/anything.mock'), isNot('mock'));
         await expectLater(
           vani.speech.loadModelWithEngine('mock', modelPath),
           throwsA(anything),
@@ -1067,10 +1074,8 @@ void vaniSuite({
         if (vani.speech.isModelLoaded) vani.speech.unloadModel();
         final (pcm, rate) = readWavPcm(speechFile.path);
         for (final model in models) {
-          expect(
-            await vani.speech.loadModelWithEngine('transcribe', model),
-            isTrue,
-          );
+          expect(vani.speech.engineForPath(model), 'transcribe');
+          expect(await vani.speech.loadModel(model), isTrue);
           expect(vani.speech.activeEngine, 'transcribe');
           final segments = <TranscriptSegment>[];
           final sub = vani.speech.liveSegments.listen(segments.add);
