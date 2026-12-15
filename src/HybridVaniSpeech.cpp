@@ -1079,13 +1079,16 @@ private:
                             double confidence, int isFinal) {
         if (!text) return;
         const std::string cleaned = trimWhitespace(text);
-        if (cleaned.empty()) return;
+        const bool finalSegment = isFinal != 0;
+        // Empty non-final updates clear any stale partial hypothesis on the
+        // Dart side; empty finals shouldn't pollute _liveFinalized.
+        if (cleaned.empty() && finalSegment) return;
         TranscriptSegment seg;
         seg.text = cleaned;
         seg.startMs = startMs;
         seg.endMs = endMs;
         seg.confidence = confidence;
-        seg.isFinal = isFinal != 0;
+        seg.isFinal = finalSegment;
         const auto nowMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())

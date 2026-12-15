@@ -306,7 +306,8 @@ class ModelPicker extends StatelessWidget {
           final busy =
               ctrl.isCapturing.value ||
               ctrl.isLoading.value ||
-              ctrl.switchingModelId.value != null;
+              ctrl.switchingModelId.value != null ||
+              ctrl.downloadingModelId.value != null;
           return Wrap(
             spacing: 10,
             runSpacing: 8,

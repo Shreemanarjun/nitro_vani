@@ -18,7 +18,9 @@
 #include "transcribe.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -26,7 +28,7 @@
 #include <mutex>
 #include <new>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -45,17 +47,19 @@ void setError(char** error, const std::string& message) {
 }
 
 struct TranscribeModel {
+    std::timed_mutex sessionMutex;
     transcribe_session* session = nullptr;
     bool supportsStreaming = false;
     bool ignoreLanguage = true;
     size_t totalFrames = 0;
-};
 
-void freeTranscribeModel(TranscribeModel* model) {
-    if (!model) return;
-    if (model->session) transcribe_session_free(model->session);
-    delete model;
-}
+    ~TranscribeModel() {
+        if (session) {
+            transcribe_session_free(session);
+            session = nullptr;
+        }
+    }
+};
 
 // The host keeps its VaniSpeech engine singleton alive until process exit, so
 // an active model may still be loaded when the app quits. Free any remaining
@@ -63,7 +67,8 @@ void freeTranscribeModel(TranscribeModel* model) {
 // otherwise ggml aborts because residency-set buffers were not released.
 struct LiveModelRegistry {
     std::mutex mutex;
-    std::unordered_set<TranscribeModel*> models;
+    std::atomic<bool> shuttingDown{false};
+    std::unordered_map<void*, std::shared_ptr<TranscribeModel>> models;
 };
 
 LiveModelRegistry& liveModels() {
@@ -72,19 +77,53 @@ LiveModelRegistry& liveModels() {
     return *registry;
 }
 
+std::shared_ptr<TranscribeModel> lookupModel(void* handle) {
+    auto& registry = liveModels();
+    if (registry.shuttingDown.load(std::memory_order_acquire)) return {};
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    if (registry.shuttingDown.load(std::memory_order_acquire)) return {};
+    const auto it = registry.models.find(handle);
+    return it == registry.models.end() ? nullptr : it->second;
+}
+
+void releaseSessionSafely(const std::shared_ptr<TranscribeModel>& model,
+                          bool boundedWait) {
+    if (!model) return;
+    if (boundedWait) {
+        // Wait for an in-flight stream_feed/finalize kernel to exit so we don't
+        // free Metal buffers underneath it, while avoiding hanging forever on exit.
+        std::unique_lock<std::timed_mutex> lock(model->sessionMutex,
+                                                std::chrono::seconds(2));
+        if (lock.owns_lock() && model->session) {
+            transcribe_session_free(model->session);
+            model->session = nullptr;
+        }
+        return;
+    }
+    std::lock_guard<std::timed_mutex> lock(model->sessionMutex);
+    if (model->session) {
+        transcribe_session_free(model->session);
+        model->session = nullptr;
+    }
+}
+
 void cleanupLiveModelsAtExit() {
-    std::vector<TranscribeModel*> remaining;
+    auto& registry = liveModels();
+    registry.shuttingDown.store(true, std::memory_order_release);
+    std::vector<std::shared_ptr<TranscribeModel>> remaining;
     {
-        auto& registry = liveModels();
         std::lock_guard<std::mutex> lock(registry.mutex);
-        remaining.assign(registry.models.begin(), registry.models.end());
+        remaining.reserve(registry.models.size());
+        for (auto& kv : registry.models) remaining.push_back(std::move(kv.second));
         registry.models.clear();
     }
-    for (TranscribeModel* model : remaining) freeTranscribeModel(model);
+    for (const auto& model : remaining) {
+        releaseSessionSafely(model, /*boundedWait=*/true);
+    }
 }
 
 struct TranscribeStream {
-    TranscribeModel* model = nullptr;
+    std::shared_ptr<TranscribeModel> model;
     VaniSpeechStreamUpdateCallback onUpdate = nullptr;
     void* userData = nullptr;
     size_t totalSamples = 0;
@@ -282,48 +321,62 @@ void* transcribeLoad(const char* modelPath, char** error) {
         transcribe_session_free(session);
         return nullptr;
     }
-    auto* out = new (std::nothrow) TranscribeModel();
-    if (!out) {
-        setError(error, "transcribe: out of memory");
-        transcribe_session_free(session);
-        return nullptr;
-    }
+    auto out = std::make_shared<TranscribeModel>();
     out->session = session;
     out->supportsStreaming = caps.supports_streaming;
     out->ignoreLanguage = caps.n_languages <= 0;
     auto& registry = liveModels();
+    if (registry.shuttingDown.load(std::memory_order_acquire)) {
+        transcribe_session_free(session);
+        setError(error, "transcribe: shutting down");
+        return nullptr;
+    }
     {
         std::lock_guard<std::mutex> lock(registry.mutex);
+        if (registry.shuttingDown.load(std::memory_order_acquire)) {
+            transcribe_session_free(session);
+            setError(error, "transcribe: shutting down");
+            return nullptr;
+        }
         const bool first = registry.models.empty();
-        registry.models.insert(out);
-        if (!registry.models.empty() && first) {
+        registry.models.emplace(out.get(), out);
+        if (first) {
             static std::once_flag atexitOnce;
             std::call_once(atexitOnce,
                            []() { std::atexit(cleanupLiveModelsAtExit); });
         }
     }
-    return out;
+    return out.get();
 }
 
 void transcribeUnload(void* handle) {
-    auto* model = static_cast<TranscribeModel*>(handle);
-    if (!model) return;
+    if (!handle) return;
+    std::shared_ptr<TranscribeModel> model;
     {
         auto& registry = liveModels();
         std::lock_guard<std::mutex> lock(registry.mutex);
-        registry.models.erase(model);
+        const auto it = registry.models.find(handle);
+        if (it == registry.models.end()) return;
+        model = std::move(it->second);
+        registry.models.erase(it);
     }
-    freeTranscribeModel(model);
+    releaseSessionSafely(model, /*boundedWait=*/false);
 }
 
 char* transcribeOneShot(void* handle, const float* pcm16k, size_t count,
                         const char* language) {
-    auto* model = static_cast<TranscribeModel*>(handle);
-    if (!model || !model->session || !pcm16k || count == 0) return nullptr;
+    if (!handle || !pcm16k || count == 0) return nullptr;
+    auto model = lookupModel(handle);
+    if (!model) return nullptr;
+    std::lock_guard<std::timed_mutex> lock(model->sessionMutex);
+    if (!model->session ||
+        liveModels().shuttingDown.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
     transcribe_stream_reset(model->session);
     transcribe_run_params params;
     std::string languageStorage;
-    initRunParams(&params, model, language ? language : "",
+    initRunParams(&params, model.get(), language ? language : "",
                   languageStorage);
     const transcribe_status st = transcribe_run(
         model->session, pcm16k, static_cast<int>(count), &params);
@@ -339,8 +392,18 @@ void* transcribeStreamBegin(void* handle, int sampleRate, const char* language,
                             VaniSpeechStreamUpdateCallback onUpdate,
                             void* userData, char** error) {
     (void)sampleRate; // transcribe.cpp streaming input is always 16 kHz mono.
-    auto* model = static_cast<TranscribeModel*>(handle);
-    if (!model || !model->session) {
+    auto model = lookupModel(handle);
+    if (!model) {
+        setError(error, "transcribe: no loaded model");
+        return nullptr;
+    }
+    if (!onUpdate) {
+        setError(error, "transcribe: missing stream callback");
+        return nullptr;
+    }
+    std::lock_guard<std::timed_mutex> lock(model->sessionMutex);
+    if (!model->session ||
+        liveModels().shuttingDown.load(std::memory_order_acquire)) {
         setError(error, "transcribe: no loaded model");
         return nullptr;
     }
@@ -349,14 +412,11 @@ void* transcribeStreamBegin(void* handle, int sampleRate, const char* language,
                  "transcribe: loaded model does not support true streaming");
         return nullptr;
     }
-    if (!onUpdate) {
-        setError(error, "transcribe: missing stream callback");
-        return nullptr;
-    }
     transcribe_stream_reset(model->session);
     transcribe_run_params params;
     std::string languageStorage;
-    initRunParams(&params, model, language ? language : "", languageStorage);
+    initRunParams(&params, model.get(), language ? language : "",
+                  languageStorage);
     transcribe_stream_params streamParams;
     transcribe_stream_params_init(&streamParams);
     const transcribe_status st =
@@ -372,7 +432,7 @@ void* transcribeStreamBegin(void* handle, int sampleRate, const char* language,
         setError(error, "transcribe: out of memory");
         return nullptr;
     }
-    stream->model = model;
+    stream->model = std::move(model);
     stream->onUpdate = onUpdate;
     stream->userData = userData;
     return stream;
@@ -381,8 +441,14 @@ void* transcribeStreamBegin(void* handle, int sampleRate, const char* language,
 void transcribeStreamFeed(void* streamHandle, const float* pcm16k,
                           size_t count) {
     auto* stream = static_cast<TranscribeStream*>(streamHandle);
-    if (!stream || !stream->model || !stream->model->session || !pcm16k ||
-        count == 0 || stream->failed) {
+    if (!stream || !stream->model || !pcm16k || count == 0 || stream->failed) {
+        return;
+    }
+    auto& registry = liveModels();
+    if (registry.shuttingDown.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::timed_mutex> lock(stream->model->sessionMutex);
+    if (registry.shuttingDown.load(std::memory_order_acquire) ||
+        !stream->model->session) {
         return;
     }
     stream->totalSamples += count;
@@ -403,7 +469,14 @@ void transcribeStreamFeed(void* streamHandle, const float* pcm16k,
 
 void transcribeStreamFinish(void* streamHandle) {
     auto* stream = static_cast<TranscribeStream*>(streamHandle);
-    if (!stream || !stream->model || !stream->model->session) return;
+    if (!stream || !stream->model) return;
+    auto& registry = liveModels();
+    if (registry.shuttingDown.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::timed_mutex> lock(stream->model->sessionMutex);
+    if (registry.shuttingDown.load(std::memory_order_acquire) ||
+        !stream->model->session) {
+        return;
+    }
     if (!stream->failed) {
         transcribe_stream_update update;
         transcribe_stream_update_init(&update);
@@ -427,10 +500,17 @@ void transcribeStreamFinish(void* streamHandle) {
 
 void transcribeStreamFree(void* streamHandle) {
     auto* stream = static_cast<TranscribeStream*>(streamHandle);
-    if (stream && stream->model && stream->model->session) {
-        // Return the session to IDLE so a subsequent stream/one-shot starts
-        // cleanly even if the stream was not finalized.
-        transcribe_stream_reset(stream->model->session);
+    if (stream && stream->model) {
+        auto& registry = liveModels();
+        if (!registry.shuttingDown.load(std::memory_order_acquire)) {
+            std::lock_guard<std::timed_mutex> lock(stream->model->sessionMutex);
+            if (!registry.shuttingDown.load(std::memory_order_acquire) &&
+                stream->model->session) {
+                // Return the session to IDLE so a subsequent stream/one-shot starts
+                // cleanly even if the stream was not finalized.
+                transcribe_stream_reset(stream->model->session);
+            }
+        }
     }
     delete stream;
 }

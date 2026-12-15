@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:nitro_vani_example/main.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -180,6 +181,8 @@ void main() {
       expect(model, isNotNull);
       expect(ctrl.error.value, isNull);
       expect(ctrl.modelLoaded.value, isTrue);
+      expect(ctrl.downloadingModelId.value, isNull);
+      expect(ctrl.modelDownloadProgress.value, isNull);
       expect(ctrl.activeModelId.value, 'live-switch-model');
       expect(ctrl.activeEngine.value, 'reference');
       expect(vani.speech.isTranscribing, isFalse);
@@ -195,6 +198,83 @@ void main() {
           await vani.speech.stopLiveTranscription();
         } catch (_) {}
       }
+      if (vani.speech.isModelLoaded) {
+        try {
+          vani.speech.unloadModel();
+        } catch (_) {}
+      }
+    }
+  });
+
+  test('loadCustomModel clears superseded download progress immediately', () async {
+    final stalledCompleter = Completer<void>();
+    final firstChunkSent = Completer<void>();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      request.response.statusCode = HttpStatus.ok;
+      request.response.contentLength = 4096;
+      request.response.add(List<int>.filled(256, 7));
+      await request.response.flush();
+      if (!firstChunkSent.isCompleted) firstChunkSent.complete();
+      await stalledCompleter.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {},
+      );
+      try {
+        await request.response.close();
+      } catch (_) {}
+    });
+
+    final vani = NitroVani.instance;
+    final ctrl = VaniController();
+    final customFile = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'nitro_vani_supersede_${DateTime.now().microsecondsSinceEpoch}.model',
+    );
+    const stalledModel = SpeechModel(
+      id: 'stalled-download-test',
+      label: 'Stalled Model',
+      detail: 'Test stalled download',
+      filename: 'stalled_download_test.model',
+      approxMb: 1,
+      engine: 'reference',
+      userAdded: true,
+    );
+    try {
+      await ctrl.ready;
+      customFile.writeAsBytesSync([3, 1, 4, 1]);
+      final downloadModel = SpeechModel(
+        id: stalledModel.id,
+        label: stalledModel.label,
+        detail: stalledModel.detail,
+        filename: stalledModel.filename,
+        approxMb: stalledModel.approxMb,
+        engine: stalledModel.engine,
+        urlOverride: 'http://127.0.0.1:${server.port}/stalled.model',
+        userAdded: true,
+      );
+      ctrl.registerModel(downloadModel);
+      final dlFuture = ctrl.useModel(downloadModel);
+      await firstChunkSent.future.timeout(const Duration(seconds: 5));
+      expect(ctrl.downloadingModelId.value, downloadModel.id);
+
+      await ctrl.loadCustomModel(customFile.path, engine: 'reference');
+      expect(ctrl.modelLoaded.value, isTrue);
+      expect(ctrl.activeModelId.value, 'custom');
+      expect(ctrl.downloadingModelId.value, isNull);
+      expect(ctrl.modelDownloadProgress.value, isNull);
+
+      stalledCompleter.complete();
+      await dlFuture;
+      expect(ctrl.activeModelId.value, 'custom');
+      expect(ctrl.downloadingModelId.value, isNull);
+      expect(ctrl.modelDownloadProgress.value, isNull);
+    } finally {
+      if (!stalledCompleter.isCompleted) stalledCompleter.complete();
+      ctrl.unregisterModel(stalledModel.id);
+      ctrl.dispose();
+      await server.close(force: true);
+      if (customFile.existsSync()) customFile.deleteSync();
       if (vani.speech.isModelLoaded) {
         try {
           vani.speech.unloadModel();

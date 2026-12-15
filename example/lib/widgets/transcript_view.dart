@@ -41,18 +41,25 @@ class TranscriptView extends StatefulWidget {
 class _TranscriptViewState extends State<TranscriptView> {
   final _scroll = ScrollController();
 
+  bool _isNearBottom() {
+    if (!_scroll.hasClients) return true;
+    final pos = _scroll.position;
+    return pos.maxScrollExtent - pos.pixels < 120;
+  }
+
   @override
   void didUpdateWidget(TranscriptView old) {
     super.didUpdateWidget(old);
     // Keep the newest utterance in view when near the bottom, without fighting
     // manual scrollback or restarting animations on high-rate partial updates.
+    // Check before layout so growing >120px doesn't look like scrolling away.
     final countChanged = widget.segments.length != old.segments.length;
     final partialChanged = widget.partial?.text != old.partial?.text;
-    if (countChanged || partialChanged) {
+    if ((countChanged || partialChanged) && _isNearBottom()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_scroll.hasClients) return;
         final pos = _scroll.position;
-        if (pos.maxScrollExtent - pos.pixels >= 120) return;
+        if (pos.isScrollingNotifier.value) return;
         if (countChanged) {
           _scroll.animateTo(
             pos.maxScrollExtent,
@@ -715,10 +722,16 @@ class _TranscriptBodyState extends State<_TranscriptBody> {
   }
 
   void _autoScroll({required bool animate}) {
+    // Capture near-bottom state before layout updates maxScrollExtent so a
+    // tall incoming segment/first block still scrolls cleanly to the bottom.
+    final shouldScroll =
+        !_scroll.hasClients ||
+        (_scroll.position.maxScrollExtent - _scroll.position.pixels) < 120;
+    if (!shouldScroll) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
       final pos = _scroll.position;
-      if (pos.maxScrollExtent - pos.pixels >= 120) return;
+      if (pos.isScrollingNotifier.value) return;
       if (animate) {
         _scroll.animateTo(
           pos.maxScrollExtent,

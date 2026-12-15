@@ -206,6 +206,8 @@ class VaniController {
   bool _disposed = false;
   int _activeModelOps = 0;
   int _modelRequestSeq = 0;
+  int? _activeDownloadSeq;
+  HttpClient? _activeDownloadClient;
   Future<void>? _nativeModelLoad;
   bool get _modelOperation => _activeModelOps > 0;
   bool _stoppingCapture = false;
@@ -570,6 +572,16 @@ class VaniController {
     }
   }
 
+  void _cancelActiveDownload() {
+    _activeDownloadClient?.close(force: true);
+    _activeDownloadClient = null;
+    _activeDownloadSeq = null;
+    if (!_disposed) {
+      modelDownloadProgress.value = null;
+      downloadingModelId.value = null;
+    }
+  }
+
   /// Downloads [m] if needed, loads it, and makes it the active model.
   Future<void> useModel(SpeechModel m) async {
     if (_disposed) return;
@@ -581,15 +593,18 @@ class VaniController {
       return;
     }
     final seq = ++_modelRequestSeq;
+    _cancelActiveDownload();
     _activeModelOps++;
     error.value = null;
     try {
       final file = await _modelFile(m);
       if (_disposed || seq != _modelRequestSeq) return;
       if (!_modelFileReady(file, m)) {
+        final client = HttpClient();
+        _activeDownloadSeq = seq;
+        _activeDownloadClient = client;
         downloadingModelId.value = m.id;
         modelDownloadProgress.value = 0;
-        final client = HttpClient();
         try {
           final response = await (await client.getUrl(
             Uri.parse(m.url),
@@ -621,7 +636,7 @@ class VaniController {
                 }
                 received += chunk.length;
                 sink.add(chunk);
-                if (total > 0 && seq == _modelRequestSeq) {
+                if (total > 0 && _activeDownloadSeq == seq) {
                   modelDownloadProgress.value = received / total;
                 }
               }
@@ -642,9 +657,13 @@ class VaniController {
           }
         } finally {
           client.close();
-          if (!_disposed && seq == _modelRequestSeq) {
-            modelDownloadProgress.value = null;
-            downloadingModelId.value = null;
+          if (_activeDownloadSeq == seq) {
+            _activeDownloadSeq = null;
+            _activeDownloadClient = null;
+            if (!_disposed) {
+              modelDownloadProgress.value = null;
+              downloadingModelId.value = null;
+            }
           }
         }
         if (_disposed || seq != _modelRequestSeq) return;
@@ -671,11 +690,17 @@ class VaniController {
       error.value = 'Model “${m.label}” failed: $e';
     } finally {
       _activeModelOps--;
+      if (_activeDownloadSeq == seq) {
+        _activeDownloadSeq = null;
+        _activeDownloadClient = null;
+        if (!_disposed) {
+          modelDownloadProgress.value = null;
+          downloadingModelId.value = null;
+        }
+      }
       if (!_disposed && seq == _modelRequestSeq) {
         switchingModelId.value = null;
         switchingModelLabel.value = null;
-        modelDownloadProgress.value = null;
-        downloadingModelId.value = null;
       }
     }
   }
@@ -759,6 +784,7 @@ class VaniController {
   Future<void> loadCustomModel(String path, {String? engine}) async {
     if (_disposed) return;
     final seq = ++_modelRequestSeq;
+    _cancelActiveDownload();
     _activeModelOps++;
     error.value = null;
     try {
@@ -1572,6 +1598,7 @@ class VaniController {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _cancelActiveDownload();
     _chunkStopEffect?.call();
     _chunkStopEffect = null;
     _replayPollTimer?.cancel();

@@ -117,4 +117,60 @@ void main() {
     await tester.pump();
     expect(position.pixels, 40);
   });
+
+  testWidgets('TranscriptView keeps following bottom on tall incoming content', (
+    tester,
+  ) async {
+    final segments = List<TranscriptSegment>.generate(
+      12,
+      (i) => _seg(
+        'Initial segment $i with text',
+        startMs: i * 1000,
+        endMs: (i + 1) * 1000,
+      ),
+    );
+
+    Widget buildWith({
+      required List<TranscriptSegment> list,
+      TranscriptSegment? partial,
+    }) => MaterialApp(
+      theme: _testTheme(),
+      home: Scaffold(
+        body: TranscriptView(
+          segments: list,
+          partial: partial,
+          totalInferenceMs: 400,
+          compact: true,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildWith(list: segments));
+    await tester.pump();
+    final scrollableFinder = find
+        .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(scrollableFinder).position;
+    expect(position.maxScrollExtent, greaterThan(100));
+
+    // Move to the current bottom before a tall update arrives (> 120px tall).
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+
+    await tester.pumpWidget(
+      buildWith(
+        list: [
+          ...segments,
+          _seg(
+            List.filled(25, 'tall multiline segment word').join(' '),
+            startMs: 12000,
+            endMs: 14000,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(position.pixels, closeTo(position.maxScrollExtent, 1.0));
+  });
 }
