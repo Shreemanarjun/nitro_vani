@@ -403,3 +403,7 @@ cd example && flutter test integration_test/desktop_test.dart integration_test/a
 
 Green on Android (whisper), iOS simulator (whisper), and macOS (whisper). Real transcription is verified by tests that transcribe generated
 speech and assert the recognized words.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
