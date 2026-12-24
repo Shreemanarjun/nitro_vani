@@ -14,7 +14,14 @@ import AppKit
 /// AVCaptureDevice.requestAccess, which shows the mic dialog on both OSes.
 /// Apple never re-prompts after a denial, so `.denied` maps to
 /// `.deniedForever` — the user must go to Settings.
-public class VaniPermissionImpl: NSObject, HybridVaniPermissionProtocol {
+@objc(VaniPermissionImpl)
+public class VaniPermissionImpl: NSObject, HybridVaniPermissionProtocol, VaniPermissionImplementationProvider {
+
+    /// The bridge finds this provider on first use, including under DartNative
+    /// where no Flutter plugin registrar runs.
+    public static func registerVaniPermissionImplementation() {
+        VaniPermissionRegistry.register(VaniPermissionImpl())
+    }
 
     private let _permissionSubject: CurrentValueSubject<MicPermissionStatus, Never>
 

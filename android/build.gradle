@@ -1,6 +1,19 @@
-plugins {
-    id "com.android.library"
-    id "org.jetbrains.kotlin.android"
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.11.1'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20'
+    }
+}
+
+apply plugin: 'com.android.library'
+
+// Flutter applies built-in Kotlin itself; DartNative's standalone wrapper does not.
+if (extensions.findByName("kotlin") == null) {
+    pluginManager.apply("org.jetbrains.kotlin.android")
 }
 
 group = "dev.shreeman.nitro_vani"
@@ -15,7 +28,16 @@ android {
         cmake { path = "../src/CMakeLists.txt" }
     }
 
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions { jvmTarget = "17" }
+
     defaultConfig {
+        minSdk = 24
+        consumerProguardFiles "consumer-rules.pro"
         // Real speech-to-text via whisper.cpp is opt-in. Enable it with
         //   -Pvani.whisper=true   (or vani.whisper=true in gradle.properties)
         // after vendoring whisper: run scripts/fetch_whisper.sh once. Off by
@@ -26,17 +48,6 @@ android {
             }
         }
     }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions { jvmTarget = "17" }
-
-    defaultConfig {
-            consumerProguardFiles "consumer-rules.pro"
- minSdk = 24 }
 
     sourceSets {
         main {
@@ -50,5 +61,6 @@ android {
 dependencies {
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3"
+    implementation "androidx.core:core:1.13.1"
     implementation 'androidx.media3:media3-common-ktx:1.10.0'
 }

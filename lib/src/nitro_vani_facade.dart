@@ -39,9 +39,10 @@ class NitroVani {
     int sampleRate = 16000,
     String? outputFile,
   }) async {
-    final handle = outputFile == null
-        ? null
-        : processor.wavWriterOpen(outputFile, sampleRate, 1);
+    final handle =
+        outputFile == null
+            ? null
+            : processor.wavWriterOpen(outputFile, sampleRate, 1);
     final session = RecordingSession._(this, handle, outputFile);
     try {
       await audio.startCapture(sampleRate);
@@ -106,16 +107,17 @@ extension NitroVaniStreaming on NitroVani {
     // Idempotent teardown shared by onDone / onError / onCancel: every caller
     // awaits the same in-flight flush. Stop feeding, flush the final
     // transcript (its segments still flow through [segSub]), then close.
-    Future<void> finish() => finishing ??= () async {
-      await sourceSub?.cancel();
-      try {
-        if (speech.isTranscribing) await speech.stopLiveTranscription();
-      } catch (e, s) {
-        if (!controller.isClosed) controller.addError(e, s);
-      }
-      await segSub?.cancel();
-      if (!controller.isClosed) unawaited(controller.close());
-    }();
+    Future<void> finish() =>
+        finishing ??= () async {
+          await sourceSub?.cancel();
+          try {
+            if (speech.isTranscribing) await speech.stopLiveTranscription();
+          } catch (e, s) {
+            if (!controller.isClosed) controller.addError(e, s);
+          }
+          await segSub?.cancel();
+          if (!controller.isClosed) unawaited(controller.close());
+        }();
 
     void start() {
       segSub = speech.liveSegments.listen((segment) {

@@ -33,15 +33,15 @@ void postNull(int64_t dartPort) {
 class VaniPermissionDesktopImpl final : public HybridVaniPermission {
 public:
     void checkPermission(NitroError* /*_nitro_err*/, int64_t dartPort) override {
-        postStatus(dartPort, MICPERMISSIONSTATUS_GRANTED);
+        postStatus(dartPort, NITRO_VANI_PERMISSION_MICPERMISSIONSTATUS_GRANTED);
     }
 
     void requestPermission(NitroError* /*_nitro_err*/, int64_t dartPort) override {
-        postStatus(dartPort, MICPERMISSIONSTATUS_GRANTED);
+        postStatus(dartPort, NITRO_VANI_PERMISSION_MICPERMISSIONSTATUS_GRANTED);
     }
 
     MicPermissionStatus get_currentPermissionStatus() const override {
-        return MICPERMISSIONSTATUS_GRANTED;
+        return NITRO_VANI_PERMISSION_MICPERMISSIONSTATUS_GRANTED;
     }
     // permissionStream never emits on desktop — the status cannot change.
 

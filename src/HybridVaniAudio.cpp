@@ -498,13 +498,13 @@ private:
         if (!self) return;
         switch (notification->type) {
             case ma_device_notification_type_rerouted:
-                self->emit_audioEvents(AUDIOSESSIONEVENT_ROUTE_CHANGED);
+                self->emit_audioEvents(NITRO_VANI_AUDIO_AUDIOSESSIONEVENT_ROUTE_CHANGED);
                 break;
             case ma_device_notification_type_interruption_began:
-                self->emit_audioEvents(AUDIOSESSIONEVENT_INTERRUPTION_BEGAN);
+                self->emit_audioEvents(NITRO_VANI_AUDIO_AUDIOSESSIONEVENT_INTERRUPTION_BEGAN);
                 break;
             case ma_device_notification_type_interruption_ended:
-                self->emit_audioEvents(AUDIOSESSIONEVENT_INTERRUPTION_ENDED);
+                self->emit_audioEvents(NITRO_VANI_AUDIO_AUDIOSESSIONEVENT_INTERRUPTION_ENDED);
                 break;
             case ma_device_notification_type_stopped:
                 // stopCapture() clears _isCapturing before uninit, so a stop
@@ -513,7 +513,7 @@ private:
                 // deviceConnected is not reported on Windows/Linux.
                 if (notification->pDevice == &self->_captureDevice &&
                     self->_isCapturing.load()) {
-                    self->emit_audioEvents(AUDIOSESSIONEVENT_DEVICE_DISCONNECTED);
+                    self->emit_audioEvents(NITRO_VANI_AUDIO_AUDIOSESSIONEVENT_DEVICE_DISCONNECTED);
                 }
                 break;
             default:

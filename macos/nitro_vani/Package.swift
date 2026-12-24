@@ -12,8 +12,7 @@ let package = Package(
         .library(name: "nitro-vani", targets: ["nitro_vani"]),
     ],
     dependencies: [
-        .package(name: "FlutterFramework", path: "../FlutterFramework"),
-    ],
+        ],
     // Nitro 0.7 bridges include nitro_completion_batch.h / nitro_background.h /
     // nitro_worker_pool.h, which `nitrogen link` only copies into Sources/NitroVaniCpp/include.
     targets: [
@@ -66,8 +65,7 @@ let package = Package(
                 "VaniAudioCpp",
                 "VaniProcessorCpp",
                 "VaniSpeechCpp",
-                .product(name: "FlutterFramework", package: "FlutterFramework"),
-            ],
+                    ],
             path: "Sources/NitroVani"
         ),
     ]

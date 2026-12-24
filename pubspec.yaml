@@ -5,21 +5,23 @@ homepage: https://github.com/Shreemanarjun/nitro_vani
 repository: https://github.com/Shreemanarjun/nitro_vani
 
 environment:
-  sdk: ^3.11.5
-  flutter: '>=3.41.0' # nested Swift Package Manager layout
+  sdk: ^3.7.0
+  # Gates only the flutter.plugin block; pure-Dart hosts such as DartNative
+  # resolve the core without the Flutter SDK. Flutter apps use the nested SPM
+  # layout, which needs 3.41 or newer.
+  flutter: '>=3.41.0'
 
+# Pure Dart: no Flutter SDK dependency and no package:flutter imports, so the
+# core runs under DartNative as well as Flutter.
 dependencies:
-  flutter:
-    sdk: flutter
-  nitro: ^0.9.3
+  nitro: ^1.0.0
 
 dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^6.0.0
+  test: ^1.25.0
+  lints: ^6.0.0
   build_runner: ^2.15.1
-  nitro_generator: ^0.9.3
-  nitrogen_cli: ^0.9.3
+  nitro_generator: ^1.0.0
+  nitrogen_cli: ^1.0.0
 
 flutter:
   plugin:
@@ -29,10 +31,8 @@ flutter:
         package: dev.shreeman.nitro_vani
         ffiPlugin: true
       ios:
-        pluginClass: SwiftNitroVaniPlugin
         ffiPlugin: true
       macos:
-        pluginClass: SwiftNitroVaniPlugin
         ffiPlugin: true
       windows:
         ffiPlugin: true

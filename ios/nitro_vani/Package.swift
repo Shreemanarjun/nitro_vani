@@ -6,17 +6,14 @@ import PackageDescription
 // dart_api_dl.c is compiled ONCE (in VaniProcessorCpp) to avoid duplicate
 // symbol definitions of the Dart_*_DL function pointers.
 //
-// VaniSpeechCpp links a vendored whisper.cpp xcframework (device + simulator
-// arm64) for real speech-to-text. Regenerate it with
+// VaniSpeechCpp links a vendored whisper.cpp xcframework (device arm64 plus
+// simulator arm64 and x86_64) for real speech-to-text. Regenerate it with
 // scripts/build_whisper_apple.sh ios after scripts/fetch_whisper.sh.
 let package = Package(
   name: "nitro_vani",
   platforms: [.iOS(.v13)],
   products: [
     .library(name: "nitro-vani", targets: ["nitro_vani"])
-  ],
-  dependencies: [
-    .package(name: "FlutterFramework", path: "../FlutterFramework"),
   ],
   // Nitro 0.7 bridges include nitro_completion_batch.h / nitro_background.h /
   // nitro_worker_pool.h, which `nitrogen link` only copies into Sources/NitroVaniCpp/include.
@@ -59,7 +56,6 @@ let package = Package(
         "VaniAudioCpp",
         "VaniProcessorCpp",
         "VaniSpeechCpp",
-        .product(name: "FlutterFramework", package: "FlutterFramework"),
       ],
       path: "Sources/NitroVani"
     ),

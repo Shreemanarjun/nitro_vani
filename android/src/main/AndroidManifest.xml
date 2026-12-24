@@ -4,5 +4,14 @@
     <!-- Permissions for Microphone Access -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-
+    <application>
+        <!-- Host-agnostic microphone-permission prompt host. Transparent,
+             internal, and independent of host Activity plugin callbacks. -->
+        <activity
+            android:name=".PermissionRequestActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode" />
+    </application>
 </manifest>

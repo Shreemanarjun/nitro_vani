@@ -42,7 +42,7 @@ dependencies:
   signals_flutter: ^6.3.0
 
   path_provider: ^2.1.5
-  nitro: ^0.9.3
+  nitro: ^1.0.0
   # Lightweight inline markdown formatter (bold/italic/links) with a tappable
   # link callback — renders transcript audio-chunks as links.
   textf: ^1.2.4

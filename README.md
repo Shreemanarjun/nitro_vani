@@ -1,12 +1,12 @@
 # nitro_vani
 
-Cross-platform audio **capture · playback · PCM/WAV processing · on-device
-transcription** for Flutter, built on the [Nitro](https://pub.dev/packages/nitro)
+Cross-platform audio **capture, playback, PCM and WAV processing, and on-device
+transcription** for Flutter and DartNative, built on the [Nitro](https://pub.dev/packages/nitro)
 FFI bridge (~µs call overhead, zero-copy PCM streams).
 
-| Platform | Capture / Playback | Permission | Processing & Speech |
+| Platform | Capture and Playback | Permission | Processing & Speech |
 |---|---|---|---|
-| Android | `AudioRecord` / `AudioTrack` (Kotlin) | `RECORD_AUDIO` runtime flow | shared C++ |
+| Android | `AudioRecord` and `AudioTrack` (Kotlin) | `RECORD_AUDIO` runtime flow | shared C++ |
 | iOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` | shared C++ |
 | macOS | `AVAudioEngine` (Swift) | `AVCaptureDevice` | shared C++ |
 | Windows | miniaudio → WASAPI (C++) | always granted¹ | shared C++ |
@@ -20,20 +20,20 @@ backend (`NITRO_VANI_NULL_AUDIO=1`).
 
 ## Architecture
 
-Four Nitro modules — generated and linked by `nitrogen` — plus a plain-Dart
+Four Nitro modules, generated and linked by `nitrogen`, plus a plain-Dart
 facade:
 
 ```
 lib/src/
-├── vani_permission.native.dart   VaniPermission  — microphone permission
-├── vani_audio.native.dart        VaniAudio       — capture + playback device I/O
-├── vani_processor.native.dart    VaniProcessor   — pure PCM/WAV math (one shared C++ impl)
-├── vani_speech.native.dart       VaniSpeech      — on-device transcription
-└── nitro_vani_facade.dart        NitroVani       — convenience facade (+ transcribeStream)
+├── vani_permission.native.dart   VaniPermission  : microphone permission
+├── vani_audio.native.dart        VaniAudio       : capture + playback device I/O
+├── vani_processor.native.dart    VaniProcessor   : pure PCM/WAV math (one shared C++ impl)
+├── vani_speech.native.dart       VaniSpeech      : on-device transcription
+└── nitro_vani_facade.dart        NitroVani       : convenience facade (+ transcribeStream)
 ```
 
-- Every `Future`-returning method is `@nitroNativeAsync` — no Dart-isolate hop;
-  native (Kotlin `suspend` / Swift `async` / C++ worker) posts the result
+- Every `Future`-returning method is `@nitroNativeAsync`, no Dart-isolate hop;
+  native (Kotlin `suspend` and Swift `async` and C++ worker) posts the result
   straight to a Dart port.
 - PCM crosses the bridge **zero-copy** (`PcmChunk.pcmData`).
 - `VaniProcessor` and `VaniSpeech` are one shared C++ implementation on every
@@ -57,27 +57,88 @@ import 'package:nitro_vani/nitro_vani.dart';
 final vani = NitroVani.instance;
 ```
 
+### DartNative
+
+The package core is pure Dart and resolves without the Flutter SDK. It has no
+`package:flutter` imports and no `dart:ui` imports, so the same spec and facade
+run under DartNative. Add the DartNative runtime packages, Nitro, and the
+plugin:
+
+```yaml
+dependencies:
+  dartnative: ^1.0.0
+  dartnative_ios: ^1.0.0
+  dartnative_android: ^1.0.0
+  nitro: ^1.0.0
+  nitro_vani: ^0.4.0
+```
+
+```dart
+import 'package:dartnative/dartnative.dart';
+import 'package:nitro_vani/nitro_vani.dart';
+
+void main() {
+  DartNativePluginRegistrant.registerAll();
+  final vani = NitroVani.instance;
+  runApp(MyApp(vani: vani));
+}
+```
+
+DartNative supports Android and iOS. The macOS, Windows, and Linux backends
+are for Flutter builds only.
+
+On Apple platforms, `VaniPermissionImpl` and `VaniAudioImpl` are `@objc`
+classes that adopt `VaniPermissionImplementationProvider` and
+`VaniAudioImplementationProvider`. The generated Nitro registries discover
+and register them on first use, so no Flutter plugin registrar or plugin entry
+class is needed. The shared C++ processor and speech implementations
+auto-register when the Swift Package Manager targets load.
+
+On Android, `NitroVaniPlugin` implements only `FlutterPlugin`. It loads the
+native libraries, registers the generated permission and audio factories with
+the application context, and tracks the foreground host Activity with
+`Application.ActivityLifecycleCallbacks` so the generated bridge exposes it to
+implementations. The microphone runtime permission prompt runs in a
+transparent helper Activity owned by the plugin, `PermissionRequestActivity`.
+Pending request state is persisted in SharedPreferences before the helper
+starts, and results return through the helper's own permission callback, so no
+host Activity plugin callbacks or `ActivityAware` support are required.
+
+DartNative limitations:
+
+- Only Android and iOS are supported. Desktop implementations remain Flutter
+  only.
+- iOS and Android still need the host app microphone configuration described
+  below: `RECORD_AUDIO` on Android and `NSMicrophoneUsageDescription` in
+  `Info.plist` on iOS.
+- Real whisper speech-to-text on iOS is linked from the vendored
+  `whisper.xcframework` with device arm64 plus simulator arm64 and x86_64
+  slices. On Android, whisper stays opt-in through the
+  `-Pvani.whisper=true` Gradle property. A DartNative Android build that does
+  not pass that property uses the built-in reference VAD engine.
+- The example app is a Flutter app and is not a DartNative UI sample.
+
 ---
 
 ## Configuration
 
 ### Host-app permissions (required for capture)
 
-- **Android** — `android/app/src/main/AndroidManifest.xml`:
+- **Android**, `android/app/src/main/AndroidManifest.xml`:
   ```xml
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   ```
-- **iOS** — `ios/Runner/Info.plist`:
+- **iOS**, `ios/Runner/Info.plist`:
   ```xml
   <key>NSMicrophoneUsageDescription</key>
   <string>… why your app records …</string>
   ```
-- **macOS** — `Info.plist` (same `NSMicrophoneUsageDescription`) **and** both
+- **macOS**, `Info.plist` (same `NSMicrophoneUsageDescription`) **and** both
   entitlement files (`Runner/DebugProfile.entitlements`, `Release.entitlements`):
   ```xml
   <key>com.apple.security.device.audio-input</key><true/>
   ```
-- **Windows / Linux** — no manifest entries; on Windows a privacy block surfaces
+- **Windows and Linux**, no manifest entries; on Windows a privacy block surfaces
   as a `startCapture` error.
 
 ### Audio format
@@ -95,7 +156,7 @@ for the per-platform enable steps.
 
 | Flag | Effect |
 |---|---|
-| `NITRO_VANI_NULL_AUDIO=1` | Desktop miniaudio uses the null backend (silent capture / swallowed playback) — for CI/headless. |
+| `NITRO_VANI_NULL_AUDIO=1` | Desktop miniaudio uses the null backend (silent capture and swallowed playback), for CI/headless. |
 
 ---
 
@@ -104,7 +165,7 @@ for the per-platform enable steps.
 ```dart
 final vani = NitroVani.instance;
 
-// Permission — prompts only when undetermined, never twice.
+// Permission, prompts only when undetermined, never twice.
 final status = await vani.ensurePermission();          // MicPermissionStatus
 
 // Record to a WAV while observing live audio.
@@ -126,15 +187,15 @@ await vani.audio.stopReplay();
 
 ## API reference
 
-### `NitroVani` (facade — `NitroVani.instance`)
+### `NitroVani` (facade, `NitroVani.instance`)
 
 | Member | Description |
 |---|---|
-| `permission` / `audio` / `processor` / `speech` | the four module singletons |
+| `permission` and `audio` and `processor` and `speech` | the four module singletons |
 | `Future<MicPermissionStatus> ensurePermission()` | check, and prompt only if undetermined |
 | `Future<RecordingSession> startRecording({int sampleRate = 16000, String? outputFile})` | start capture; pipes `pcmStream` into the C++ WAV writer when `outputFile` is set |
 | `Stream<TranscriptSegment> transcribeStream(Stream<Uint8List> source, {int sampleRate = 16000, String language = 'auto'})` | feed any PCM stream into `VaniSpeech`, yield live segments; cancelling awaits the final flush |
-| `Future<Transcript> transcribeAudioFile(String path, {String language = 'auto', int sampleRate = 16000})` | transcribe WAV / MP3 / FLAC (non-WAV is decoded via `transcodeToWav` first) |
+| `Future<Transcript> transcribeAudioFile(String path, {String language = 'auto', int sampleRate = 16000})` | transcribe WAV and MP3 and FLAC (non-WAV is decoded via `transcodeToWav` first) |
 
 `RecordingSession`: `String? outputFile`, `Future<int> stop()` (awaits device
 shutdown + WAV finalize, returns bytes written), `Future<void> abort()` (discard
@@ -156,25 +217,25 @@ partial file).
 
 | Member | Kind |
 |---|---|
-| `Future<void> startCapture(int sampleRate)` / `Future<void> stopCapture()` | async |
-| `void pauseCapture()` / `void resumeCapture()` | sync |
+| `Future<void> startCapture(int sampleRate)` and `Future<void> stopCapture()` | async |
+| `void pauseCapture()` and `void resumeCapture()` | sync |
 | `Stream<PcmChunk> get pcmStream` | live 16-bit mono PCM (zero-copy) |
-| `Future<void> startReplay(String filePath)` / `Future<void> stopReplay()` | async — 16-bit PCM **WAV only** on every platform (use `transcodeToWav` for MP3/FLAC); Android also requires mono/stereo |
-| `void pauseReplay()` / `void resumeReplay()` | sync |
+| `Future<void> startReplay(String filePath)` and `Future<void> stopReplay()` | async, 16-bit PCM **WAV only** on every platform (use `transcodeToWav` for MP3/FLAC); Android also requires mono/stereo |
+| `void pauseReplay()` and `void resumeReplay()` | sync |
 | `Future<void> seekReplay(int positionMs)` | async (works while paused) |
 | `Future<void> setReplaySpeed(double speed)` | 0.5–2.0, pitch-preserving on mobile |
 | `void setReplayVolume(double volume)` | 0.0–1.0 |
 | `Stream<PcmChunk> get replayStream` | decoded chunks during playback |
-| `Future<AudioDeviceList> getInputDevices()` / `Future<void> setInputDevice(String id)` | enumerate / select mic (`''` = default) |
+| `Future<AudioDeviceList> getInputDevices()` and `Future<void> setInputDevice(String id)` | enumerate and select mic (`''` = default) |
 | `void setCaptureProcessing(bool noiseSuppression, bool echoCancellation, bool autoGain)` | best-effort mic DSP |
-| `Stream<AudioSessionEvent> get audioEvents` | interruptions / device / route changes (Windows/Linux report `deviceDisconnected` on unplug but not `deviceConnected` — miniaudio has no hot-plug event) |
+| `Stream<AudioSessionEvent> get audioEvents` | interruptions and device and route changes (Windows/Linux report `deviceDisconnected` on unplug but not `deviceConnected`, miniaudio has no hot-plug event) |
 | `bool get isCapturing` · `bool get isReplaying` · `int get replayPositionMs` | state |
 
 `PcmChunk { Uint8List pcmData; int timestampMs; int sampleRate; }`
 `AudioDeviceList { List<String> ids; List<String> names; int defaultIndex; }`
 `enum AudioSessionEvent { interruptionBegan, interruptionEnded, deviceConnected, deviceDisconnected, routeChanged }`
 
-### `VaniProcessor` (`vani.processor`) — shared C++, no device/OS deps
+### `VaniProcessor` (`vani.processor`), shared C++, no device/OS deps
 
 | Member | Description |
 |---|---|
@@ -196,7 +257,7 @@ partial file).
 | `Uint8List normalizePcm(Uint8List pcm, double targetPeakDb)` | peak-normalize (e.g. `-1.0`) |
 | `Float32List computePeaks(String path, int buckets)` | streamed file envelope (no full load) |
 | `Uint8List detectSpeechFile(String path, int windowMs, double thresholdDb)` | file variant of `detectSpeech` |
-| `AudioInfo getAudioInfo(String path)` | header info for WAV / MP3 / FLAC (native layout) |
+| `AudioInfo getAudioInfo(String path)` | header info for WAV and MP3 and FLAC (native layout) |
 | `Future<int> transcodeToWav(String inPath, String outPath, int sampleRate)` | decode any supported format → 16-bit mono WAV, returns frames |
 
 `WavInfo { int sampleRate, channels, bitsPerSample, dataBytes, durationMs; }`
@@ -237,11 +298,11 @@ Transcription methods throw until a model is loaded. `language` is an ISO code
 `VaniSpeech` ships a **pluggable engine** architecture. Built-in engines are
 `reference` (real VAD-based utterance segmentation and timing; placeholder
 text, available in every build) and `whisper` (whisper.cpp, when compiled in).
-Any other runtime — LiteRT/TFLite, ONNX Runtime, sherpa, Vosk, a cloud
-client — plugs in through a small stable C ABI; the Dart API is identical
+Any other runtime, LiteRT/TFLite, ONNX Runtime, sherpa, Vosk, a cloud
+client, plugs in through a small stable C ABI; the Dart API is identical
 either way.
 
-**Per-platform wiring** (all verified transcribing `say`-generated speech —
+**Per-platform wiring** (all verified transcribing `say`-generated speech -
 "the quick brown fox …"):
 
 | Platform | How whisper links | Status |
@@ -249,7 +310,7 @@ either way.
 | **iOS** | Vendored `ios/nitro_vani/whisper.xcframework` (device + sim), linked by SPM (`binaryTarget`). Rebuild with `scripts/build_whisper_apple.sh ios`. | ✅ verified on the simulator |
 | **Android** | NDK CMake `-DVANI_WITH_WHISPER=ON` via `-Pvani.whisper=true` (set in `example/android/gradle.properties`). | ✅ verified on the emulator |
 | **macOS** | Vendored `macos/nitro_vani/whisper.xcframework` (universal arm64 + x86_64), linked by SPM (`binaryTarget`). Rebuild with `scripts/build_whisper_apple.sh macos`. | ✅ whisper by default |
-| **Windows / Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
+| **Windows and Linux** | CMake `-DVANI_WITH_WHISPER=ON`; falls back to the reference engine (with a warning) if whisper isn't vendored. | reference by default |
 
 Enable, once: `scripts/fetch_whisper.sh` (vendor sources), then the per-platform
 step above, then load a model (any whisper GGML/GGUF, e.g. `ggml-tiny.en-q5_1.bin`
@@ -285,7 +346,7 @@ VaniSpeech emits on `liveSegments` as they arrive. Engines without streaming
 callbacks keep the VAD-based live path.
 
 ```c
-// my_litert_engine.c — compile into your app or a separate shared library.
+// my_litert_engine.c, compile into your app or a separate shared library.
 #include "vani_speech_engine.h"
 static void* load(const char* path, char** error) { /* init LiteRT model */ }
 static void unload(void* m) { /* release */ }
@@ -302,7 +363,7 @@ VANI_ENGINE_EXPORT const VaniSpeechEngine* my_litert_engine(void) {
 
 Register natively (recommended for statically linked plugins, including iOS)
 by calling `vani_speech_engine_register(my_litert_engine())` before Dart runs,
-or from Dart for a separate shared library (desktop / Android):
+or from Dart for a separate shared library (desktop and Android):
 
 ```dart
 import 'dart:ffi';
@@ -326,9 +387,9 @@ The example includes a complete ABI-2 streaming engine plug-in backed by
 [`transcribe.cpp`](https://github.com/handy-computer/transcribe.cpp) (MIT,
 ggml/GGUF):
 
-- **Moonshine Streaming Small / Medium** — MIT, English, true token streaming
+- **Moonshine Streaming Small and Medium**, MIT, English, true token streaming
   (`moonshine-streaming-small-Q8_0.gguf` ~199 MB, `moonshine-streaming-medium-Q8_0.gguf` ~296 MB).
-- **Nemotron 3.5 ASR Streaming 0.6B** — OpenMDW-1.1, 32 language-locales,
+- **Nemotron 3.5 ASR Streaming 0.6B**, OpenMDW-1.1, 32 language-locales,
   true streaming with token timestamps (`nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf` ~496 MB).
 
 ```sh
@@ -342,7 +403,7 @@ with the built-in whisper.cpp ggml. Register it with
 `vani.speech.registerEngine(addr)` from the exported `vani_transcribe_engine`
 symbol or `vani_speech_engine_register()` natively, then select models with
 `loadModelWithEngine('transcribe', modelPath)`. The plug-in claims `.gguf`, so
-after registration `loadModel(modelPath)` / `engineForPath(modelPath)` route
+after registration `loadModel(modelPath)` and `engineForPath(modelPath)` route
 GGUF models to `transcribe` automatically. The example app auto-loads the
 plug-in from its app-support directory and offers Moonshine Small/Medium and
 Nemotron in the model picker. The E2E suite exercises real Moonshine
@@ -350,7 +411,7 @@ Small/Medium and Nemotron streams when the plug-in and GGUF files are present
 in app support.
 
 The example model list is also pluggable via `ModelCatalog` in
-`example/lib/model_catalog.dart` (`registerModel` / `unregisterModel` on
+`example/lib/model_catalog.dart` (`registerModel` and `unregisterModel` on
 `VaniController`). Users can add any downloadable model through **Add model
 from URL…** (with auto or explicit engine selection), load a local custom
 model file with an explicit engine, and delete user-added models; additions
@@ -361,7 +422,7 @@ are persisted in app support and restored on launch.
 ## Example app
 
 `example/` is a production-style studio demo and test bed: responsive
-three-column / two-column / phone layouts, accessible light/dark themes with a
+three-column and two-column and phone layouts, accessible light/dark themes with a
 full-width header, quick model library sheet, live status and session
 telemetry, oscilloscope, spectrum analyzer, VAD-tinted waveforms, dB meter,
 scrubbable replay (tap-to-seek, ±5 s, speed), device picker, and a live
@@ -381,23 +442,40 @@ nitrogen link       # re-wire platform builds only
 ```
 
 Hand-written native code: `android/src/main/kotlin/.../Vani*Impl.kt`,
-`ios/Classes/Vani*Impl.swift` (the single Apple source — `macos/Classes/` and
+`android/src/main/kotlin/.../PermissionRequestActivity.kt`,
+`ios/Classes/Vani*Impl.swift` (the single Apple source, `macos/Classes/` and
 both SPM `Sources/NitroVani/` dirs symlink to it), `src/HybridVani*.cpp`
 (shared C++), `src/third_party/miniaudio.h` (vendored).
 
+Apple implementations register themselves through the generated
+`VaniPermissionImplementationProvider` and `VaniAudioImplementationProvider`
+protocols, so there is no Swift Flutter plugin entry class. Android registers
+the generated factories from a `FlutterPlugin` only entry class and runs the
+microphone permission prompt in the transparent `PermissionRequestActivity`
+helper.
+
 ## Testing
+
+The core package has pure Dart tests that run under `dart test` and
+`flutter test`:
+
+```sh
+dart format lib test
+flutter analyze
+dart test
+```
 
 One end-to-end suite, `example/integration_test/vani_suite.dart`, runs under
 both runners against the real native plugin; `integration_test/app_test.dart`
-drives the example UI. Whisper tests run when `MODEL_PATH`/`SPEECH_PATH` are
-passed via `--dart-define` (or `ggml-tiny.en-q5_1.bin` + `speech16k.wav` sit in
+drives the example UI. Whisper tests run when `MODEL_PATH` and `SPEECH_PATH` are
+passed via `--dart-define` (or `ggml-tiny.en-q5_1.bin` and `speech16k.wav` sit in
 the app support dir) and skip otherwise.
 
 ```sh
-# Android / iOS (Patrol — native permission-dialog automation)
+# Android and iOS (Patrol, native permission-dialog automation)
 cd example && patrol test -t patrol_test/nitro_vani_patrol_test.dart
 
-# macOS / Windows / Linux (and iOS simulator)
+# macOS and Windows and Linux (and iOS simulator)
 cd example && flutter test integration_test/desktop_test.dart integration_test/app_test.dart -d macos
 ```
 

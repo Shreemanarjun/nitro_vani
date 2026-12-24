@@ -41,3 +41,6 @@ example/assets/models/*.bin
 .nitrogen_backup_*/
 example/android/.kotlin/
 example/engines/build/
+
+# DartNative publish output
+/dist/

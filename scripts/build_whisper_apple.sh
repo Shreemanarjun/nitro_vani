@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds whisper.cpp static libs and assembles the xcframeworks that the
 # Swift Package Manager VaniSpeechCpp binaryTarget links for real speech-to-text:
-#   ios/nitro_vani/whisper.xcframework    (iOS device arm64 + simulator arm64)
+#   ios/nitro_vani/whisper.xcframework    (iOS device arm64 + simulator arm64 and x86_64)
 #   macos/nitro_vani/whisper.xcframework  (macOS universal: arm64 + x86_64)
 # Requires whisper vendored first: scripts/fetch_whisper.sh
 # Usage: scripts/build_whisper_apple.sh [ios|macos|all]   (default: all)
@@ -52,7 +52,7 @@ assemble() { # <platform dir> <slice>...
 }
 
 if [ "$TARGET" = ios ] || [ "$TARGET" = all ]; then
-  build_slice ios_sim iOS iphonesimulator 13.0 arm64
+  build_slice ios_sim iOS iphonesimulator 13.0 "arm64;x86_64"
   build_slice ios_dev iOS iphoneos 13.0 arm64
   assemble ios ios_dev ios_sim
 fi

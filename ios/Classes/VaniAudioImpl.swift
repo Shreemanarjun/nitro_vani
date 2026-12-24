@@ -65,7 +65,14 @@ final class Locked<T> {
     }
 }
 
-public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol {
+@objc(VaniAudioImpl)
+public class VaniAudioImpl: NSObject, HybridVaniAudioProtocol, VaniAudioImplementationProvider {
+
+    /// The bridge finds this provider on first use, including under DartNative
+    /// where no Flutter plugin registrar runs.
+    public static func registerVaniAudioImplementation() {
+        VaniAudioRegistry.register(VaniAudioImpl())
+    }
 
     private let pcmPool = ChunkBufferPool()
     private let replayPool = ChunkBufferPool()
