@@ -27,7 +27,23 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#endif
+
 namespace {
+
+#if defined(__APPLE__)
+// TinyASR's GCD parallel-for: use the system thread pool on Apple so the
+// bigger matrix products land on the performance cores automatically.
+void appleParallelFor(void* user, size_t count, tinyasr_task task,
+                      void* context) {
+    (void)user;
+    dispatch_apply_f(
+        count,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), context, task);
+}
+#endif
 
 char* dupText(const char* s) {
     if (!s) return nullptr;
@@ -498,6 +514,14 @@ struct ModelFiles {
     std::string vad;
 };
 
+std::string lowerPathExt(const std::filesystem::path& path) {
+    return lowerAscii(path.extension().string());
+}
+
+std::string lowerPathStemExt(const std::filesystem::path& path) {
+    return lowerAscii(path.stem().extension().string());
+}
+
 bool resolveModelFiles(const char* modelPath, ModelFiles& files,
                        std::string& error) {
     namespace fs = std::filesystem;
@@ -507,17 +531,31 @@ bool resolveModelFiles(const char* modelPath, ModelFiles& files,
     }
     std::error_code ec;
     const fs::path input(modelPath);
+    if (lowerPathExt(input) == ".gz") {
+        error = "tinyasr: pass an uncompressed .tzf model (decompress .tzf.gz "
+                "first): " + input.string();
+        return false;
+    }
     if (fs::is_directory(input, ec)) {
         std::vector<fs::path> models;
+        bool hasGzModel = false;
         for (const auto& entry : fs::directory_iterator(input, ec)) {
             if (ec) break;
             if (!entry.is_regular_file(ec)) continue;
-            const auto ext = entry.path().extension().string();
-            if (lowerAscii(ext) == ".tzf") models.push_back(entry.path());
+            const auto ext = lowerPathExt(entry.path());
+            if (ext == ".tzf") {
+                models.push_back(entry.path());
+            } else if (ext == ".gz" &&
+                       lowerPathStemExt(entry.path()) == ".tzf") {
+                hasGzModel = true;
+            }
         }
         if (ec || models.empty()) {
-            error = "tinyasr: no .tzf model found in directory: " +
-                    input.string();
+            error = hasGzModel
+                ? "tinyasr: found a compressed .tzf.gz model but no "
+                  "uncompressed .tzf; decompress it first: " + input.string()
+                : "tinyasr: no .tzf model found in directory: " +
+                      input.string();
             return false;
         }
         std::sort(models.begin(), models.end());
@@ -539,8 +577,11 @@ bool resolveModelFiles(const char* modelPath, ModelFiles& files,
         return false;
     }
     if (!fs::is_regular_file(files.vad, ec)) {
-        error = "tinyasr: silero_vad.onnx not found beside model: " +
-                files.vad;
+        const fs::path vadGz = fs::path(files.vad).string() + ".gz";
+        error = fs::is_regular_file(vadGz, ec)
+            ? "tinyasr: found silero_vad.onnx.gz but not silero_vad.onnx; "
+              "decompress it first: " + vadGz.string()
+            : "tinyasr: silero_vad.onnx not found beside model: " + files.vad;
         return false;
     }
     return true;
@@ -566,7 +607,11 @@ void* tinyasrLoadPlugin(const char* modelPath, char** error) {
     model->models = instance;
     const unsigned hw = std::thread::hardware_concurrency();
     const uint32_t threads = std::max(1u, std::min(4u, hw ? hw : 1u));
+#if defined(__APPLE__)
+    tinyasr_set_parallel_for(model->models, appleParallelFor, nullptr, threads);
+#else
     tinyasr_set_threads(model->models, threads);
+#endif
     auto& registry = models();
     {
         std::lock_guard<std::mutex> lock(registry.mutex);

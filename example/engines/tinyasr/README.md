@@ -15,7 +15,9 @@ recognition, Silero VAD and end-of-turn detection.
 ## Models
 
 TinyASR loads an uncompressed `.tzf` recognizer and `silero_vad.onnx`; the
-optional `tinypar.tpar` paragraph model is not loaded by this plug-in.
+optional `tinypar.tpar` paragraph model is not loaded by this plug-in. The
+plug-in rejects `.tzf.gz` / `.onnx.gz` with a decompress-first error rather
+than silently failing inside TinyASR.
 
 ```sh
 # From the repo root, download and decompress one model plus the VAD:
