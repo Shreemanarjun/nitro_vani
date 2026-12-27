@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Packaging migration
 * iOS/macOS are Swift Package Manager only (`ios/nitro_vani/Package.swift`,
@@ -77,6 +77,7 @@
   regression tests for each fix and an example-app UI test.
 * CI analyzes the root package and checks generated bindings are current.
 
+### Upgrade
 - Upgraded to Nitro 1.1.0 (`nitro` / `nitro_generator` / `nitro_annotations` / `nitrogen_cli` 1.1.0) and regenerated all bridges (shared Dart bridge bootstrap, lazy Swift/Kotlin registration, packed-53 instance-id layout).
 
 

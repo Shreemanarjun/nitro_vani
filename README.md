@@ -45,7 +45,7 @@ lib/src/
 
 ```yaml
 dependencies:
-  nitro_vani: ^0.4.0
+  nitro_vani: ^0.5.0
 ```
 
 iOS and macOS use **Swift Package Manager** (`ios/nitro_vani/Package.swift` and
@@ -70,7 +70,7 @@ dependencies:
   dartnative_ios: ^1.0.0
   dartnative_android: ^1.0.0
   nitro: ^1.1.0
-  nitro_vani: ^0.4.0
+  nitro_vani: ^0.5.0
 ```
 
 ```dart

@@ -1,6 +1,6 @@
 name: nitro_vani
 description: "Cross-platform mic capture, WAV playback, PCM/WAV processing and on-device whisper.cpp speech-to-text on Nitro FFI, with a shared C++ core."
-version: 0.4.0
+version: 0.5.0
 homepage: https://github.com/Shreemanarjun/nitro_vani
 repository: https://github.com/Shreemanarjun/nitro_vani
 
