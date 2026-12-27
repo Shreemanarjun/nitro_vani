@@ -77,6 +77,9 @@
   regression tests for each fix and an example-app UI test.
 * CI analyzes the root package and checks generated bindings are current.
 
+- Upgraded to Nitro 1.1.0 (`nitro` / `nitro_generator` / `nitro_annotations` / `nitrogen_cli` 1.1.0) and regenerated all bridges (shared Dart bridge bootstrap, lazy Swift/Kotlin registration, packed-53 instance-id layout).
+
+
 ## 0.4.0
 
 Transcription module, streaming API, and recorder trust polish.

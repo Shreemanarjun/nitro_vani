@@ -14,14 +14,14 @@ environment:
 # Pure Dart: no Flutter SDK dependency and no package:flutter imports, so the
 # core runs under DartNative as well as Flutter.
 dependencies:
-  nitro: ^1.0.0
+  nitro: ^1.1.0
 
 dev_dependencies:
   test: ^1.25.0
   lints: ^6.0.0
   build_runner: ^2.15.1
-  nitro_generator: ^1.0.0
-  nitrogen_cli: ^1.0.0
+  nitro_generator: ^1.1.0
+  nitrogen_cli: ^1.1.0
 
 flutter:
   plugin:

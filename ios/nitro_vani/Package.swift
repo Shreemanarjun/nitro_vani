@@ -1,5 +1,6 @@
 // swift-tools-version: 5.9
 import PackageDescription
+// No FlutterFramework dependency: the core also runs under DartNative.
 
 // One C/C++ target per Nitro module — the generated Swift bridges import
 // Vani<Module>Cpp for the Dart C API types used by @nitroNativeAsync stubs.

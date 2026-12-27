@@ -69,7 +69,7 @@ dependencies:
   dartnative: ^1.0.0
   dartnative_ios: ^1.0.0
   dartnative_android: ^1.0.0
-  nitro: ^1.0.0
+  nitro: ^1.1.0
   nitro_vani: ^0.4.0
 ```
 
