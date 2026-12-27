@@ -103,24 +103,40 @@ extension NitroVaniStreaming on NitroVani {
     StreamSubscription<Uint8List>? sourceSub;
     StreamSubscription<TranscriptSegment>? segSub;
     Future<void>? finishing;
+    final emittedFinalKeys = <String>{};
+
+    String segmentKey(TranscriptSegment segment) =>
+        '${segment.startMs}:${segment.endMs}:${segment.text}:${segment.isFinal}';
 
     // Idempotent teardown shared by onDone / onError / onCancel: every caller
     // awaits the same in-flight flush. Stop feeding, flush the final
-    // transcript (its segments still flow through [segSub]), then close.
+    // transcript, then forward any final segments whose live-stream event
+    // lost the race with cancellation, then close.
     Future<void> finish() =>
         finishing ??= () async {
           await sourceSub?.cancel();
+          Transcript? finalTranscript;
           try {
-            if (speech.isTranscribing) await speech.stopLiveTranscription();
+            if (speech.isTranscribing) {
+              finalTranscript = await speech.stopLiveTranscription();
+            }
           } catch (e, s) {
             if (!controller.isClosed) controller.addError(e, s);
           }
           await segSub?.cancel();
+          if (finalTranscript != null) {
+            for (final segment in finalTranscript.segments) {
+              if (!segment.isFinal) continue;
+              if (!emittedFinalKeys.add(segmentKey(segment))) continue;
+              if (!controller.isClosed) controller.add(segment);
+            }
+          }
           if (!controller.isClosed) unawaited(controller.close());
         }();
 
     void start() {
       segSub = speech.liveSegments.listen((segment) {
+        if (segment.isFinal) emittedFinalKeys.add(segmentKey(segment));
         if (!controller.isClosed) controller.add(segment);
       });
       try {

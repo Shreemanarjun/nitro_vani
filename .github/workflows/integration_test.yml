@@ -181,8 +181,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: |
-            cd example
-            patrol test -t patrol_test/nitro_vani_patrol_test.dart --dart-define=CI=true
+            cd example && patrol test -t patrol_test/nitro_vani_patrol_test.dart --dart-define=CI=true
 
   # ── Windows ──────────────────────────────────────────────────────────────────
   windows:

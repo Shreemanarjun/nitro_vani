@@ -981,6 +981,11 @@ void vaniSuite({
         expect(streamed.where((s) => s.isFinal), isEmpty);
         vani.speech.feedAudio(Uint8List(16000));
         final live = await vani.speech.stopLiveTranscription();
+        // liveSegments events arrive on their own Dart port, so the final
+        // event can land after the stop response; drain it before cancelling.
+        for (var i = 0; i < 200 && !streamed.any((s) => s.isFinal); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
         await liveSub.cancel();
         expectCleanTranscript(live);
         expect(live.segments, isNotEmpty);
@@ -1956,29 +1961,26 @@ void vaniSuite({
     },
   );
 
-  vaniTest(
-    'concurrent stopLiveTranscription calls coalesce cleanly',
-    () async {
-      if (!await loadReferenceEngine()) return; // whisper build — skip
-      try {
-        vani.speech.startLiveTranscription(16000, 'auto');
-        vani.speech.feedAudio(sinePcm(ms: 400, amplitude: 0.5));
-        final results = await Future.wait([
-          vani.speech.stopLiveTranscription(),
-          vani.speech.stopLiveTranscription(),
-        ]);
-        expect(results.length, 2);
-        expect(vani.speech.isTranscribing, isFalse);
-        expect(
-          results.any((t) => t.segments.isNotEmpty),
-          isTrue,
-          reason: 'initiating stop caller receives finalized segments',
-        );
-      } finally {
-        vani.speech.unloadModel();
-      }
-    },
-  );
+  vaniTest('concurrent stopLiveTranscription calls coalesce cleanly', () async {
+    if (!await loadReferenceEngine()) return; // whisper build — skip
+    try {
+      vani.speech.startLiveTranscription(16000, 'auto');
+      vani.speech.feedAudio(sinePcm(ms: 400, amplitude: 0.5));
+      final results = await Future.wait([
+        vani.speech.stopLiveTranscription(),
+        vani.speech.stopLiveTranscription(),
+      ]);
+      expect(results.length, 2);
+      expect(vani.speech.isTranscribing, isFalse);
+      expect(
+        results.any((t) => t.segments.isNotEmpty),
+        isTrue,
+        reason: 'initiating stop caller receives finalized segments',
+      );
+    } finally {
+      vani.speech.unloadModel();
+    }
+  });
 
   vaniTest(
     'feedAudio ignores empty, sub-sample, and post-stop chunks safely',

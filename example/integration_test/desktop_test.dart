@@ -11,8 +11,12 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   vaniSuite(
     // Whisper inference in a debug build outlasts the 30 s default.
-    vaniTest: (name, body) =>
-        test(name, body, timeout: const Timeout(Duration(minutes: 5))),
+    vaniTest: (name, body) => test(name, () async {
+      await body();
+      // Spread completion events so integration_test's result drain keeps up
+      // on fast macOS suites (otherwise the tool undercounts and exits 1).
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }, timeout: const Timeout(Duration(minutes: 5))),
     ensureMic: () async => null,
   );
 }

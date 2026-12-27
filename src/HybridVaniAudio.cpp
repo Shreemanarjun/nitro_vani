@@ -288,6 +288,8 @@ public:
                 ma_decoder_uninit(&_decoder);
             }
             _isReplayPaused.store(false);
+            _replayPendingSeekFrame.store(-1);
+            _replayFramesPlayed.store(0);
             postNull(dartPort);
         }).detach();
     }
@@ -397,7 +399,7 @@ public:
     bool get_isReplaying() const override { return _isReplaying.load(); }
 
     int64_t get_replayPositionMs() const override {
-        return _replaySampleRate > 0
+        return _isReplaying.load() && _replaySampleRate > 0
             ? _replayFramesPlayed.load() * 1000 / _replaySampleRate
             : 0;
     }
