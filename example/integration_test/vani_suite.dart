@@ -1047,7 +1047,7 @@ void vaniSuite({
   // Skips unless the example's app-support dir has the optional engine library
   // (built by scripts/build_transcribe_plugin.sh) and at least one model GGUF.
   vaniTest(
-    'transcribe.cpp engine streams partial text (Moonshine / Nemotron)',
+    'transcribe.cpp engine streams partial text (Moonshine or Nemotron)',
     () async {
       final support = (await getApplicationSupportDirectory()).path;
       final libName = Platform.isMacOS
@@ -1769,41 +1769,44 @@ void vaniSuite({
     },
   );
 
-  vaniTest('failed trimWav / transcodeToWav leave no partial output', () async {
-    // Header declares 400 ms but only 100 ms of data exists: trimWav opens
-    // the output, then hits the truncated input mid-copy.
-    final src = tmpPath('truncated_src.wav');
-    await writeWav(src, sinePcm(ms: 400));
-    final full = File(src).readAsBytesSync();
-    File(src).writeAsBytesSync(full.sublist(0, 44 + 3200));
-    final out = tmpPath('truncated_out.wav');
-    if (File(out).existsSync()) File(out).deleteSync();
-    await expectLater(
-      vani.processor.trimWav(src, 0, 400, out),
-      throwsA(anything),
-    );
-    expect(
-      File(out).existsSync(),
-      isFalse,
-      reason: 'a failed trim must delete its truncated output',
-    );
+  vaniTest(
+    'failed trimWav and transcodeToWav leave no partial output',
+    () async {
+      // Header declares 400 ms but only 100 ms of data exists: trimWav opens
+      // the output, then hits the truncated input mid-copy.
+      final src = tmpPath('truncated_src.wav');
+      await writeWav(src, sinePcm(ms: 400));
+      final full = File(src).readAsBytesSync();
+      File(src).writeAsBytesSync(full.sublist(0, 44 + 3200));
+      final out = tmpPath('truncated_out.wav');
+      if (File(out).existsSync()) File(out).deleteSync();
+      await expectLater(
+        vani.processor.trimWav(src, 0, 400, out),
+        throwsA(anything),
+      );
+      expect(
+        File(out).existsSync(),
+        isFalse,
+        reason: 'a failed trim must delete its truncated output',
+      );
 
-    // An in-range trim of the same file still works.
-    expect(await vani.processor.trimWav(src, 0, 100, out), 3200);
-    expect(vani.processor.wavInfo(out).dataBytes, 3200);
-    File(out).deleteSync();
+      // An in-range trim of the same file still works.
+      expect(await vani.processor.trimWav(src, 0, 100, out), 3200);
+      expect(vani.processor.wavInfo(out).dataBytes, 3200);
+      File(out).deleteSync();
 
-    // Undecodable input fails before any output is created.
-    final garbage = tmpPath('undecodable.mp3');
-    File(garbage).writeAsBytesSync(List.filled(4096, 7));
-    await expectLater(
-      vani.processor.transcodeToWav(garbage, out, 16000),
-      throwsA(anything),
-    );
-    expect(File(out).existsSync(), isFalse);
-    File(garbage).deleteSync();
-    File(src).deleteSync();
-  });
+      // Undecodable input fails before any output is created.
+      final garbage = tmpPath('undecodable.mp3');
+      File(garbage).writeAsBytesSync(List.filled(4096, 7));
+      await expectLater(
+        vani.processor.transcodeToWav(garbage, out, 16000),
+        throwsA(anything),
+      );
+      expect(File(out).existsSync(), isFalse);
+      File(garbage).deleteSync();
+      File(src).deleteSync();
+    },
+  );
 
   vaniTest(
     'startReplay rejects non-WAV and malformed WAV without hanging',
