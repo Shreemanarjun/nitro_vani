@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* TinyASR streaming engine plug-in example (`example/engines/tinyasr/`):
+  GPL-3.0-or-later Rust/INT4 ASR with live partial/final updates and
+  full-context one-shot transcription, built by `scripts/fetch_tinyasr.sh` /
+  `scripts/build_tinyasr_plugin.sh`. Model path accepts a `.tzf` file or a
+  directory containing it plus sibling `silero_vad.onnx`; language `auto`
+  picks the model's first language.
+* Example app auto-registers the optional `tinyasr` engine plug-in; E2E suite
+  covers one-shot and live streaming when its library/model/VAD/speech assets
+  are provisioned in app support.
+
 ## 0.5.0
 
 ### Packaging migration

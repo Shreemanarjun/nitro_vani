@@ -8,19 +8,35 @@ import 'package:path_provider/path_provider.dart';
 /// function pointers into these libraries.
 final List<DynamicLibrary> _loadedEngineLibraries = [];
 
-/// Attempts to register the optional `transcribe` (Moonshine/Nemotron) engine
-/// plug-in. It may already be registered natively (statically linked app), or
-/// found as `libvani_transcribe_engine.{dylib,so}` / `.dll` next to the
-/// executable or in the app support directory.
-Future<bool> registerTranscribeEngine() async {
+/// Registers the optional transcribe.cpp (Moonshine/Nemotron) engine plug-in.
+Future<bool> registerTranscribeEngine() => _registerEnginePlugin(
+  engineName: 'transcribe',
+  symbolName: 'vani_transcribe_engine',
+  libBaseName: 'vani_transcribe_engine',
+);
+
+/// Registers the optional TinyASR engine plug-in.
+Future<bool> registerTinyAsrEngine() => _registerEnginePlugin(
+  engineName: 'tinyasr',
+  symbolName: 'vani_tinyasr_engine',
+  libBaseName: 'vani_tinyasr_engine',
+);
+
+/// Finds [symbolName] in a statically linked app or a standalone shared
+/// library (`lib<libBaseName>.dylib`/`.so` or `<libBaseName>.dll`).
+Future<bool> _registerEnginePlugin({
+  required String engineName,
+  required String symbolName,
+  required String libBaseName,
+}) async {
   final speech = NitroVani.instance.speech;
-  if (speech.availableEngines.contains('transcribe')) return true;
+  if (speech.availableEngines.contains(engineName)) return true;
 
   Pointer<Void>? findSymbol(DynamicLibrary lib) {
     try {
       final fn = lib
           .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
-            'vani_transcribe_engine',
+            symbolName,
           );
       return fn();
     } catch (_) {
@@ -34,21 +50,20 @@ Future<bool> registerTranscribeEngine() async {
     }
   }
 
-  // Statically linked plug-in (Android/iOS app or custom native build).
   try {
     final proc = DynamicLibrary.process();
     final symbol = findSymbol(proc);
     if (symbol != null) {
       register(proc, symbol);
-      if (speech.availableEngines.contains('transcribe')) return true;
+      if (speech.availableEngines.contains(engineName)) return true;
     }
   } catch (_) {}
 
   final libName = Platform.isMacOS
-      ? 'libvani_transcribe_engine.dylib'
+      ? 'lib$libBaseName.dylib'
       : Platform.isWindows
-      ? 'vani_transcribe_engine.dll'
-      : 'libvani_transcribe_engine.so';
+      ? '$libBaseName.dll'
+      : 'lib$libBaseName.so';
   final candidates = <String>[];
   try {
     final support = await getApplicationSupportDirectory();
@@ -70,16 +85,15 @@ Future<bool> registerTranscribeEngine() async {
       final symbol = findSymbol(lib);
       if (symbol != null) {
         register(lib, symbol);
-        if (speech.availableEngines.contains('transcribe')) return true;
+        if (speech.availableEngines.contains(engineName)) return true;
       }
     } catch (_) {}
   }
 
-  // Bare soname lookup (Android jniLibs, system loader paths).
   try {
     final lib = DynamicLibrary.open(libName);
     final symbol = findSymbol(lib);
     if (symbol != null) register(lib, symbol);
   } catch (_) {}
-  return speech.availableEngines.contains('transcribe');
+  return speech.availableEngines.contains(engineName);
 }

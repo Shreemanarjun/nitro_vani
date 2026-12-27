@@ -417,6 +417,30 @@ from URL…** (with auto or explicit engine selection), load a local custom
 model file with an explicit engine, and delete user-added models; additions
 are persisted in app support and restored on launch.
 
+### TinyASR multilingual INT4 engine (TinyASR plug-in)
+
+The example also includes an optional ABI-2 streaming engine backed by
+[TinyASR](https://github.com/dkaraush/tinyasr) (GPL-3.0-or-later): quantized
+INT4 models (~29–38 MiB gzipped) for 75 languages with live streaming,
+second-pass full-context file transcription, Silero VAD and end-of-turn
+detection. See [`example/engines/tinyasr/README.md`](example/engines/tinyasr/README.md)
+for the license note, model download/decompress commands and registration.
+
+```sh
+scripts/fetch_tinyasr.sh
+scripts/build_tinyasr_plugin.sh
+# → example/engines/build/tinyasr-plugin/libvani_tinyasr_engine.{dylib,so}
+```
+
+Pass a `.tzf` model file (or a directory containing it) whose sibling
+`silero_vad.onnx` holds the VAD; `loadModelWithEngine('tinyasr', path)` or
+`loadModel(path)` after registration routes `.tzf` to the plug-in. TinyASR
+recognizes one language per session: pass its language code (`en`, `es`, …);
+`auto` picks the model's first language. The example app auto-loads the
+plug-in from app support, and the E2E suite exercises real TinyASR
+transcription/streaming when the library, model, VAD and `speech16k.wav` are
+present there.
+
 ---
 
 ## Example app

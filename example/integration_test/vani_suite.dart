@@ -1116,6 +1116,109 @@ void vaniSuite({
     },
   );
 
+  // Optional TinyASR engine plug-in: a .tzf model + silero_vad.onnx and
+  // speech16k.wav in app support, plus libvani_tinyasr_engine.* (or a
+  // statically linked build). Skips otherwise.
+  vaniTest('tinyasr engine transcribes and streams', () async {
+    final support = (await getApplicationSupportDirectory()).path;
+    final sep = Platform.pathSeparator;
+    final speechFile = File('$support${sep}speech16k.wav');
+    final vadFile = File('$support${sep}silero_vad.onnx');
+    File? modelFile;
+    if (Directory(support).existsSync()) {
+      final files = Directory(support).listSync().whereType<File>().toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
+        if (file.path.toLowerCase().endsWith('.tzf')) {
+          modelFile = file;
+          break;
+        }
+      }
+    }
+    if (!speechFile.existsSync() ||
+        !vadFile.existsSync() ||
+        modelFile == null) {
+      return;
+    }
+
+    final already = vani.speech.availableEngines.contains('tinyasr');
+    DynamicLibrary? lib;
+    if (!already) {
+      final libName = Platform.isMacOS
+          ? 'libvani_tinyasr_engine.dylib'
+          : Platform.isWindows
+          ? 'vani_tinyasr_engine.dll'
+          : 'libvani_tinyasr_engine.so';
+      final libFile = File('$support$sep$libName');
+      if (!libFile.existsSync()) return;
+      lib = DynamicLibrary.open(libFile.path);
+      final lookup = lib
+          .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
+            'vani_tinyasr_engine',
+          );
+      expect(vani.speech.registerEngine(lookup().address), isTrue);
+    }
+
+    try {
+      if (vani.speech.isModelLoaded) vani.speech.unloadModel();
+      expect(
+        await vani.speech.loadModelWithEngine('tinyasr', modelFile.path),
+        isTrue,
+      );
+      expect(vani.speech.activeEngine, 'tinyasr');
+      expect(vani.speech.engineForPath(modelFile.path), 'tinyasr');
+
+      final transcript = await vani.speech.transcribeFile(
+        speechFile.path,
+        'en',
+      );
+      expectCleanTranscript(transcript);
+      final text = transcript.fullText.toLowerCase();
+      expect(text, contains('hello'));
+      expect(text, contains('test'));
+
+      final (pcm, rate) = readWavPcm(speechFile.path);
+      final segments = <TranscriptSegment>[];
+      final sub = vani.speech.liveSegments.listen(segments.add);
+      vani.speech.startLiveTranscription(rate, 'en');
+      const step = 3200;
+      for (var i = 0; i < pcm.length; i += step) {
+        vani.speech.feedAudio(
+          Uint8List.sublistView(pcm, i, math.min(i + step, pcm.length)),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final live = await vani.speech.stopLiveTranscription();
+      for (var i = 0; i < 200 && !segments.any((s) => s.isFinal); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await sub.cancel();
+      expectCleanTranscript(live);
+      final liveText = live.fullText.toLowerCase();
+      expect(liveText, contains('hello'));
+      expect(segments.any((s) => !s.isFinal), isTrue);
+      expect(segments.any((s) => s.isFinal), isTrue);
+      vani.speech.unloadModel();
+    } finally {
+      if (vani.speech.isTranscribing) {
+        try {
+          await vani.speech.stopLiveTranscription();
+        } catch (_) {}
+      }
+      if (vani.speech.isModelLoaded) {
+        try {
+          vani.speech.unloadModel();
+        } catch (_) {}
+      }
+      if (!already) {
+        if (vani.speech.availableEngines.contains('tinyasr')) {
+          vani.speech.unregisterEngine('tinyasr');
+        }
+        lib?.close();
+      }
+    }
+  });
+
   // Real end-to-end whisper transcription (provisioned via [whisperAssets]).
   // Skips otherwise, and skips cleanly on a non-whisper build (which rejects a
   // real model gracefully). Proves the whisper-enabled build produces real

@@ -276,6 +276,8 @@ class VaniController {
     try {
       await registerTranscribeEngine();
       if (_disposed) return;
+      await registerTinyAsrEngine();
+      if (_disposed) return;
     } catch (_) {}
     availableEngines.value = _vani.speech.availableEngines;
     await loadInputDevices();
