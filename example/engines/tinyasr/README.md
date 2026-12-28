@@ -128,10 +128,11 @@ and stored under a per-model directory. To run the E2E
 `tinyasr_session_push` / `tinyasr_session_finish` return JSON event arrays.
 The plug-in maps `commit` events to final segment updates, `partial` events to
 non-final updates (open + tail words joined with TinyASR's `join` flag), and
-ignores `eou`. When `tinypar.tpar` is loaded, live commits are deferred and
-flushed once from TinyASR's `replace` event at finish (safe against
-VaniSpeech's append-only final segments). One-shot `transcribe` uses TinyASR's
-full-context file API (`tinyasr_file_*`), concatenating each formatted piece.
+ignores `eou`. When `tinypar.tpar` is loaded, live `commit` events still emit
+final chunks immediately; TinyASR's `replace` event is ignored once live
+finals exist (VaniSpeech streaming is append-only), or emitted once if no live
+finals were produced. One-shot `transcribe` uses TinyASR's full-context file
+API (`tinyasr_file_*`), concatenating each paragraph-formatted piece.
 
 Thread count uses Apple performance-core count (`hw.perflevel0.physicalcpu`)
 with GCD parallel-for, or Android big-core capacity with thread affinity

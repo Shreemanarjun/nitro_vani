@@ -9,8 +9,10 @@
   `scripts/build_tinyasr_plugin.sh`. Model path accepts a `.tzf` file or a
   directory containing it plus sibling `silero_vad.onnx`; optional
   `tinylid.bin` drives real `auto` spoken-language detection on multilingual
-  models, and optional `tinypar.tpar` adds paragraph formatting with safe
-  streaming `replace` handling. Clear errors reject compressed `.gz` models.
+  models, and optional `tinypar.tpar` adds paragraph formatting to one-shot
+  file transcription while keeping live commits streaming immediately (late
+  `replace` events never duplicate already-emitted finals). Clear errors
+  reject compressed `.gz` models.
 * TinyASR cross-compilation: Android `.so` + static `.a` per ABI
   (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with headers, iOS device/simulator
   static `vani_tinyasr_engine.xcframework`, Windows `.dll`/staticlib wiring,

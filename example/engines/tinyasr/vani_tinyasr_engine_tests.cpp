@@ -195,7 +195,8 @@ void testEventFlush() {
     commit.type = "commit";
     commit.words = {{"one", 0, 1, false}, {"two", 1, 2, false}};
     emitEvent(&stream, commit);
-    check(capture.finals.empty(), "tinypar defers live commits");
+    check(capture.finals.size() == 1 && capture.finals[0] == "one two",
+          "tinypar still emits live commit finals");
 
     TinyEvent replace;
     replace.type = "replace";
@@ -204,12 +205,18 @@ void testEventFlush() {
                      {"two", 1, 2, true}};
     replace.words[1].text = "\n";
     emitEvent(&stream, replace);
-    flushFinalEvents(&stream);
-    check(capture.finals.size() == 1 &&
-              capture.finals[0].find("one") != std::string::npos &&
-              capture.finals[0].find("\n") != std::string::npos,
-          "replace flushes once with paragraph text");
-    check(capture.finals.size() == 1, "replace does not duplicate finals");
+    check(capture.finals.size() == 1,
+          "replace does not duplicate already-emitted live finals");
+
+    TinyStream replaceOnly;
+    replaceOnly.model = model;
+    replaceOnly.onUpdate = stream.onUpdate;
+    replaceOnly.userData = &capture;
+    emitEvent(&replaceOnly, replace);
+    check(capture.finals.size() == 2 &&
+              capture.finals.back().find("one") != std::string::npos &&
+              capture.finals.back().find("\n") != std::string::npos,
+          "replace emits once when no live finals were emitted");
 
     TinyStream plain;
     plain.model = std::make_shared<TinyModel>();
@@ -225,7 +232,7 @@ void testEventFlush() {
     emitEvent(&plain, finalCommit);
     flushFinalEvents(&plain);
     check(capture.partials == 1, "partial emitted");
-    check(capture.finals.size() == 2 && capture.finals.back() == "hello",
+    check(capture.finals.size() == 3 && capture.finals.back() == "hello",
           "plain commit emits final");
 }
 

@@ -579,12 +579,6 @@ void wordTimes(const std::vector<TinyWord>& words, int64_t& startMs,
     if (endMs < startMs) endMs = startMs;
 }
 
-struct DeferredFinal {
-    std::string text;
-    int64_t startMs = 0;
-    int64_t endMs = 0;
-};
-
 struct TinyStream {
     std::shared_ptr<TinyModel> model;
     tinyasr_session* session = nullptr;
@@ -597,9 +591,6 @@ struct TinyStream {
     bool autoDetect = false;
     std::string requestedLanguage;
     std::vector<float> pendingAudio;
-    std::vector<DeferredFinal> deferredFinals;
-    std::vector<TinyWord> replaceWords;
-    bool hasReplace = false;
     std::string streamError;
 
     ~TinyStream() {
@@ -619,23 +610,26 @@ void emitEvent(TinyStream* stream, const TinyEvent& event) {
         int64_t startMs = 0, endMs = 0;
         wordTimes(event.words, startMs, endMs);
         stream->lastPartial.clear();
-        if (stream->model && stream->model->paraEnabled) {
-            stream->deferredFinals.push_back({text, startMs, endMs});
-            return;
-        }
         stream->emittedFinal = true;
         stream->onUpdate(stream->userData, text.c_str(), startMs, endMs, 1.0,
                          1);
         return;
     }
     if (event.type == "replace") {
+        // Append-only live segments cannot rewrite earlier finals. Keep the
+        // live commits; only use replace if nothing was committed live yet.
         if (!stream->model || !stream->model->paraEnabled ||
-            event.words.empty()) {
+            event.words.empty() || stream->emittedFinal) {
             return;
         }
-        stream->replaceWords = event.words;
-        stream->hasReplace = true;
+        const std::string text = trim(joinWords(event.words));
+        if (text.empty()) return;
+        int64_t startMs = 0, endMs = 0;
+        wordTimes(event.words, startMs, endMs);
         stream->lastPartial.clear();
+        stream->emittedFinal = true;
+        stream->onUpdate(stream->userData, text.c_str(), startMs, endMs, 1.0,
+                         1);
         return;
     }
     if (event.type == "partial") {
@@ -671,35 +665,6 @@ void consumeEvents(TinyStream* stream, const char* json) {
 
 void flushFinalEvents(TinyStream* stream) {
     if (!stream || !stream->onUpdate) return;
-    if (stream->model && stream->model->paraEnabled) {
-        if (stream->hasReplace && !stream->replaceWords.empty()) {
-            const std::string text = trim(joinWords(stream->replaceWords));
-            if (!text.empty()) {
-                int64_t startMs = 0, endMs = 0;
-                wordTimes(stream->replaceWords, startMs, endMs);
-                stream->emittedFinal = true;
-                stream->onUpdate(stream->userData, text.c_str(), startMs, endMs,
-                                 1.0, 1);
-            }
-        } else if (!stream->emittedFinal) {
-            for (const auto& finalSegment : stream->deferredFinals) {
-                stream->emittedFinal = true;
-                stream->onUpdate(stream->userData, finalSegment.text.c_str(),
-                                 finalSegment.startMs, finalSegment.endMs, 1.0,
-                                 1);
-            }
-            if (!stream->emittedFinal && !stream->lastPartial.empty()) {
-                stream->emittedFinal = true;
-                stream->onUpdate(stream->userData, stream->lastPartial.c_str(),
-                                 stream->lastStartMs, stream->lastEndMs, 1.0,
-                                 1);
-            }
-        }
-        stream->deferredFinals.clear();
-        stream->replaceWords.clear();
-        stream->hasReplace = false;
-        return;
-    }
     if (!stream->emittedFinal && !stream->lastPartial.empty()) {
         stream->emittedFinal = true;
         stream->onUpdate(stream->userData, stream->lastPartial.c_str(),
