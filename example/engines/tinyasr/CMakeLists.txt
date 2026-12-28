@@ -9,7 +9,12 @@ if(NOT TINYASR_DIR)
   message(FATAL_ERROR "Pass -DTINYASR_DIR=/path/to/tinyasr")
 endif()
 
-set(TINYASR_LIB "${TINYASR_DIR}/target/release/libtinyasr.a" CACHE FILEPATH
+if(WIN32)
+  set(_tinyasr_default_lib "${TINYASR_DIR}/target/release/tinyasr.lib")
+else()
+  set(_tinyasr_default_lib "${TINYASR_DIR}/target/release/libtinyasr.a")
+endif()
+set(TINYASR_LIB "${_tinyasr_default_lib}" CACHE FILEPATH
     "Path to the TinyASR static library")
 if(NOT EXISTS "${TINYASR_LIB}")
   message(FATAL_ERROR "TinyASR static library not found: ${TINYASR_LIB}")
@@ -26,7 +31,10 @@ target_link_libraries(vani_tinyasr_engine PRIVATE
   "${TINYASR_LIB}"
   Threads::Threads
 )
-if(UNIX AND NOT APPLE)
+if(WIN32)
+  target_link_libraries(vani_tinyasr_engine PRIVATE
+    advapi32 ws2_32 userenv bcrypt ntdll)
+elseif(UNIX AND NOT APPLE)
   target_link_libraries(vani_tinyasr_engine PRIVATE ${CMAKE_DL_LIBS} m)
 endif()
 if(APPLE)
@@ -43,3 +51,23 @@ set_target_properties(vani_tinyasr_engine PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES
 )
+
+option(VANI_TINYASR_BUILD_TESTS "Build focused TinyASR plug-in tests" OFF)
+if(VANI_TINYASR_BUILD_TESTS)
+  add_executable(vani_tinyasr_engine_tests vani_tinyasr_engine_tests.cpp)
+  target_include_directories(vani_tinyasr_engine_tests PRIVATE
+    "${TINYASR_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../src"
+  )
+  target_link_libraries(vani_tinyasr_engine_tests PRIVATE
+    "${TINYASR_LIB}"
+    Threads::Threads
+  )
+  if(WIN32)
+    target_link_libraries(vani_tinyasr_engine_tests PRIVATE
+      advapi32 ws2_32 userenv bcrypt ntdll)
+  elseif(UNIX AND NOT APPLE)
+    target_link_libraries(vani_tinyasr_engine_tests PRIVATE
+      ${CMAKE_DL_LIBS} m)
+  endif()
+endif()

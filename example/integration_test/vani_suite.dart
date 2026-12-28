@@ -1168,9 +1168,12 @@ void vaniSuite({
       expect(vani.speech.activeEngine, 'tinyasr');
       expect(vani.speech.engineForPath(modelFile.path), 'tinyasr');
 
+      final language = File('$support${sep}tinylid.bin').existsSync()
+          ? 'auto'
+          : 'en';
       final transcript = await vani.speech.transcribeFile(
         speechFile.path,
-        'en',
+        language,
       );
       expectCleanTranscript(transcript);
       final text = transcript.fullText.toLowerCase();
@@ -1180,7 +1183,7 @@ void vaniSuite({
       final (pcm, rate) = readWavPcm(speechFile.path);
       final segments = <TranscriptSegment>[];
       final sub = vani.speech.liveSegments.listen(segments.add);
-      vani.speech.startLiveTranscription(rate, 'en');
+      vani.speech.startLiveTranscription(rate, language);
       const step = 3200;
       for (var i = 0; i < pcm.length; i += step) {
         vani.speech.feedAudio(

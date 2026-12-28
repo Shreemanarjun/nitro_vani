@@ -44,6 +44,14 @@ void main() {
       approxMb: 42,
       engine: 'transcribe',
       urlOverride: 'https://example.com/custom.gguf',
+      gzip: true,
+      extraFiles: [
+        SpeechModelExtraFile(
+          filename: 'vad.onnx',
+          url: 'https://example.com/vad.onnx.gz',
+          gzip: true,
+        ),
+      ],
       userAdded: true,
     );
     expect(catalog.register(custom), isTrue);
@@ -54,6 +62,10 @@ void main() {
     expect(roundTrip.id, custom.id);
     expect(roundTrip.engine, 'transcribe');
     expect(roundTrip.url, 'https://example.com/custom.gguf');
+    expect(roundTrip.gzip, isTrue);
+    expect(roundTrip.extraFiles, hasLength(1));
+    expect(roundTrip.extraFiles.single.filename, 'vad.onnx');
+    expect(roundTrip.extraFiles.single.gzip, isTrue);
     expect(roundTrip.userAdded, isTrue);
     expect(catalog.remove('my-custom-model'), same(custom));
     expect(catalog.byId('my-custom-model'), isNull);
@@ -142,6 +154,78 @@ void main() {
     }
   });
 
+  test('multi-file gzip model downloads, decompresses and cleans up', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      final payload = gzip.encode(utf8.encode('payload:${request.uri.path}'));
+      request.response.statusCode = HttpStatus.ok;
+      request.response.contentLength = payload.length;
+      request.response.add(payload);
+      await request.response.close();
+    });
+    final ctrl = VaniController();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final model = SpeechModel(
+      id: 'multi-gzip-$stamp',
+      label: 'Multi GZip',
+      detail: 'test',
+      filename: 'multi-gzip-$stamp/model.bin',
+      approxMb: 0,
+      engine: 'reference',
+      urlOverride: 'http://127.0.0.1:${server.port}/model.bin.gz',
+      gzip: true,
+      extraFiles: [
+        SpeechModelExtraFile(
+          filename: 'multi-gzip-$stamp/vad.onnx',
+          url: 'http://127.0.0.1:${server.port}/vad.onnx.gz',
+          gzip: true,
+        ),
+      ],
+      userAdded: true,
+    );
+    final support = await getApplicationSupportDirectory();
+    final primary = File(joinPath(support.path, model.filename));
+    final extra = File(
+      joinPath(support.path, model.extraFiles.single.filename),
+    );
+    try {
+      await ctrl.ready;
+      ctrl.registerModel(model);
+      await ctrl.useModel(model);
+      expect(ctrl.error.value, isNull);
+      expect(ctrl.activeModelId.value, model.id);
+      expect(ctrl.installedModelIds.value, contains(model.id));
+      expect(primary.readAsStringSync(), 'payload:/model.bin.gz');
+      expect(extra.readAsStringSync(), 'payload:/vad.onnx.gz');
+      await ctrl.deleteModel(model);
+      expect(primary.existsSync(), isFalse);
+      expect(extra.existsSync(), isFalse);
+      expect(ctrl.installedModelIds.value, isNot(contains(model.id)));
+    } finally {
+      ctrl.unregisterModel(model.id);
+      ctrl.dispose();
+      await server.close(force: true);
+      for (final file in [primary, extra]) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+        try {
+          if (file.parent.existsSync() &&
+              file.parent.listSync().isEmpty &&
+              file.parent.path != support.path) {
+            file.parent.deleteSync();
+          }
+        } catch (_) {}
+      }
+      final vani = NitroVani.instance;
+      if (vani.speech.isModelLoaded) {
+        try {
+          vani.speech.unloadModel();
+        } catch (_) {}
+      }
+    }
+  });
+
   test('changing model drains an active live session instead of failing', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -206,82 +290,85 @@ void main() {
     }
   });
 
-  test('loadCustomModel clears superseded download progress immediately', () async {
-    final stalledCompleter = Completer<void>();
-    final firstChunkSent = Completer<void>();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.listen((request) async {
-      request.response.statusCode = HttpStatus.ok;
-      request.response.contentLength = 4096;
-      request.response.add(List<int>.filled(256, 7));
-      await request.response.flush();
-      if (!firstChunkSent.isCompleted) firstChunkSent.complete();
-      await stalledCompleter.future.timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {},
-      );
-      try {
-        await request.response.close();
-      } catch (_) {}
-    });
+  test(
+    'loadCustomModel clears superseded download progress immediately',
+    () async {
+      final stalledCompleter = Completer<void>();
+      final firstChunkSent = Completer<void>();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        request.response.statusCode = HttpStatus.ok;
+        request.response.contentLength = 4096;
+        request.response.add(List<int>.filled(256, 7));
+        await request.response.flush();
+        if (!firstChunkSent.isCompleted) firstChunkSent.complete();
+        await stalledCompleter.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () {},
+        );
+        try {
+          await request.response.close();
+        } catch (_) {}
+      });
 
-    final vani = NitroVani.instance;
-    final ctrl = VaniController();
-    final customFile = File(
-      '${Directory.systemTemp.path}${Platform.pathSeparator}'
-      'nitro_vani_supersede_${DateTime.now().microsecondsSinceEpoch}.model',
-    );
-    const stalledModel = SpeechModel(
-      id: 'stalled-download-test',
-      label: 'Stalled Model',
-      detail: 'Test stalled download',
-      filename: 'stalled_download_test.model',
-      approxMb: 1,
-      engine: 'reference',
-      userAdded: true,
-    );
-    try {
-      await ctrl.ready;
-      customFile.writeAsBytesSync([3, 1, 4, 1]);
-      final downloadModel = SpeechModel(
-        id: stalledModel.id,
-        label: stalledModel.label,
-        detail: stalledModel.detail,
-        filename: stalledModel.filename,
-        approxMb: stalledModel.approxMb,
-        engine: stalledModel.engine,
-        urlOverride: 'http://127.0.0.1:${server.port}/stalled.model',
+      final vani = NitroVani.instance;
+      final ctrl = VaniController();
+      final customFile = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'nitro_vani_supersede_${DateTime.now().microsecondsSinceEpoch}.model',
+      );
+      const stalledModel = SpeechModel(
+        id: 'stalled-download-test',
+        label: 'Stalled Model',
+        detail: 'Test stalled download',
+        filename: 'stalled_download_test.model',
+        approxMb: 1,
+        engine: 'reference',
         userAdded: true,
       );
-      ctrl.registerModel(downloadModel);
-      final dlFuture = ctrl.useModel(downloadModel);
-      await firstChunkSent.future.timeout(const Duration(seconds: 5));
-      expect(ctrl.downloadingModelId.value, downloadModel.id);
+      try {
+        await ctrl.ready;
+        customFile.writeAsBytesSync([3, 1, 4, 1]);
+        final downloadModel = SpeechModel(
+          id: stalledModel.id,
+          label: stalledModel.label,
+          detail: stalledModel.detail,
+          filename: stalledModel.filename,
+          approxMb: stalledModel.approxMb,
+          engine: stalledModel.engine,
+          urlOverride: 'http://127.0.0.1:${server.port}/stalled.model',
+          userAdded: true,
+        );
+        ctrl.registerModel(downloadModel);
+        final dlFuture = ctrl.useModel(downloadModel);
+        await firstChunkSent.future.timeout(const Duration(seconds: 5));
+        expect(ctrl.downloadingModelId.value, downloadModel.id);
 
-      await ctrl.loadCustomModel(customFile.path, engine: 'reference');
-      expect(ctrl.modelLoaded.value, isTrue);
-      expect(ctrl.activeModelId.value, 'custom');
-      expect(ctrl.downloadingModelId.value, isNull);
-      expect(ctrl.modelDownloadProgress.value, isNull);
+        await ctrl.loadCustomModel(customFile.path, engine: 'reference');
+        expect(ctrl.modelLoaded.value, isTrue);
+        expect(ctrl.activeModelId.value, 'custom');
+        expect(ctrl.downloadingModelId.value, isNull);
+        expect(ctrl.modelDownloadProgress.value, isNull);
 
-      stalledCompleter.complete();
-      await dlFuture;
-      expect(ctrl.activeModelId.value, 'custom');
-      expect(ctrl.downloadingModelId.value, isNull);
-      expect(ctrl.modelDownloadProgress.value, isNull);
-    } finally {
-      if (!stalledCompleter.isCompleted) stalledCompleter.complete();
-      ctrl.unregisterModel(stalledModel.id);
-      ctrl.dispose();
-      await server.close(force: true);
-      if (customFile.existsSync()) customFile.deleteSync();
-      if (vani.speech.isModelLoaded) {
-        try {
-          vani.speech.unloadModel();
-        } catch (_) {}
+        stalledCompleter.complete();
+        await dlFuture;
+        expect(ctrl.activeModelId.value, 'custom');
+        expect(ctrl.downloadingModelId.value, isNull);
+        expect(ctrl.modelDownloadProgress.value, isNull);
+      } finally {
+        if (!stalledCompleter.isCompleted) stalledCompleter.complete();
+        ctrl.unregisterModel(stalledModel.id);
+        ctrl.dispose();
+        await server.close(force: true);
+        if (customFile.existsSync()) customFile.deleteSync();
+        if (vani.speech.isModelLoaded) {
+          try {
+            vani.speech.unloadModel();
+          } catch (_) {}
+        }
       }
-    }
-  });
+    },
+  );
 
   test(
     'switching recordings restarts native playback on the new file',

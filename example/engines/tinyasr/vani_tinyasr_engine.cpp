@@ -1,12 +1,21 @@
 // VaniSpeech engine plug-in backed by TinyASR (GPL-3.0-or-later).
 //
 // Model path: a .tzf file with silero_vad.onnx beside it, or a directory
-// containing both. TinyASR recognizes one language per session: pass the
-// model's language code (for example "en"); "auto"/empty picks its first.
+// containing both. Optional siblings: tinylid.bin (language auto-detection),
+// tinypar.tpar (paragraph formatting). TinyASR recognizes one language per
+// session: pass the model's language code (for example "en"); "auto"/empty
+// uses tinylid when available and the model has multiple languages.
+
+#if defined(__ANDROID__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 
 #include "vani_speech_engine.h"
 
 #include "tinyasr.h"
+#include "tinylid.h"
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +38,11 @@
 
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#endif
+#if defined(__ANDROID__)
+#include <sched.h>
 #endif
 
 namespace {
@@ -44,6 +58,84 @@ void appleParallelFor(void* user, size_t count, tinyasr_task task,
         dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), context, task);
 }
 #endif
+
+#if defined(__ANDROID__)
+// Big.LITTLE homes: pin each calling thread to the big cluster so TinyASR's
+// worker threads inherit the same affinity (see tinyasr.h).
+int androidBigCoreCount() {
+    int capacity[CPU_SETSIZE];
+    int count = 0;
+    int maxCapacity = 0;
+    for (; count < CPU_SETSIZE; ++count) {
+        char path[64];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpu_capacity", count);
+        FILE* file = std::fopen(path, "r");
+        if (!file) break;
+        if (std::fscanf(file, "%d", &capacity[count]) != 1) {
+            capacity[count] = 0;
+        }
+        std::fclose(file);
+        if (capacity[count] > maxCapacity) maxCapacity = capacity[count];
+    }
+    int big = 0;
+    for (int i = 0; i < count; ++i) {
+        if (maxCapacity > 0 && capacity[i] * 10 >= maxCapacity * 9) ++big;
+    }
+    return big;
+}
+
+void pinCurrentThreadToBigCores() {
+    thread_local bool pinned = false;
+    if (pinned) return;
+    pinned = true;
+    int capacity[CPU_SETSIZE];
+    int count = 0;
+    int maxCapacity = 0;
+    for (; count < CPU_SETSIZE; ++count) {
+        char path[64];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpu_capacity", count);
+        FILE* file = std::fopen(path, "r");
+        if (!file) break;
+        if (std::fscanf(file, "%d", &capacity[count]) != 1) {
+            capacity[count] = 0;
+        }
+        std::fclose(file);
+        if (capacity[count] > maxCapacity) maxCapacity = capacity[count];
+    }
+    if (count <= 0 || maxCapacity <= 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int big = 0;
+    for (int i = 0; i < count; ++i) {
+        if (capacity[i] * 10 >= maxCapacity * 9) {
+            CPU_SET(i, &set);
+            ++big;
+        }
+    }
+    if (big > 0) sched_setaffinity(0, sizeof(set), &set);
+}
+#else
+void pinCurrentThreadToBigCores() {}
+#endif
+
+uint32_t performanceCoreCount() {
+#if defined(__APPLE__)
+    int cores = 0;
+    size_t size = sizeof(cores);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nullptr, 0) ==
+            0 &&
+        cores > 0) {
+        return static_cast<uint32_t>(cores);
+    }
+#elif defined(__ANDROID__)
+    const int big = androidBigCoreCount();
+    if (big > 0) return static_cast<uint32_t>(big);
+#endif
+    const unsigned hw = std::thread::hardware_concurrency();
+    return hw ? hw : 1u;
+}
 
 char* dupText(const char* s) {
     if (!s) return nullptr;
@@ -323,9 +415,15 @@ private:
 
 struct TinyModel {
     tinyasr_models* models = nullptr;
+    TinylidModel* lid = nullptr;
+    bool paraEnabled = false;
     std::timed_mutex mutex;
 
     ~TinyModel() {
+        if (lid) {
+            tinylid_free(lid);
+            lid = nullptr;
+        }
         if (models) {
             tinyasr_free(models);
             models = nullptr;
@@ -386,35 +484,70 @@ bool sameLangCode(const std::string& a, const std::string& b) {
     return true;
 }
 
-std::string pickLanguage(const tinyasr_models* model, const char* language) {
-    const std::string requested = trim(language ? language : "");
+std::vector<std::string> languageCodes(const tinyasr_models* model) {
+    std::vector<std::string> codes;
+    if (!model) return codes;
     const uint32_t count = tinyasr_lang_count(model);
-    if (requested.empty() || sameLangCode(requested, "auto")) {
-        if (count > 0) {
-            const char* code = tinyasr_lang(model, 0);
-            if (code) return code;
-        }
-        return requested;
-    }
     for (uint32_t i = 0; i < count; ++i) {
         const char* code = tinyasr_lang(model, i);
-        if (code && sameLangCode(requested, code)) return code;
+        if (code && code[0]) codes.emplace_back(code);
+    }
+    return codes;
+}
+
+std::string pickLanguageFromCodes(const std::vector<std::string>& codes,
+                                  const char* language) {
+    const std::string requested = trim(language ? language : "");
+    if (requested.empty() || sameLangCode(requested, "auto")) {
+        return codes.empty() ? requested : codes.front();
+    }
+    for (const auto& code : codes) {
+        if (sameLangCode(requested, code)) return code;
     }
     const size_t sep = requested.find_first_of("-_");
-    if (sep != std::string::npos) {
-        const std::string base = requested.substr(0, sep);
-        for (uint32_t i = 0; i < count; ++i) {
-            const char* code = tinyasr_lang(model, i);
-            if (!code) continue;
-            const std::string codeStr(code);
-            const size_t codeSep = codeStr.find_first_of("-_");
-            const std::string codeBase =
-                codeSep == std::string::npos ? codeStr
-                                             : codeStr.substr(0, codeSep);
-            if (sameLangCode(base, codeBase)) return codeStr;
-        }
+    const std::string requestedBase =
+        sep == std::string::npos ? requested : requested.substr(0, sep);
+    for (const auto& code : codes) {
+        const size_t codeSep = code.find_first_of("-_");
+        const std::string codeBase =
+            codeSep == std::string::npos ? code : code.substr(0, codeSep);
+        if (sameLangCode(requestedBase, codeBase)) return code;
     }
     return requested;
+}
+
+std::string pickLanguage(const tinyasr_models* model, const char* language) {
+    return pickLanguageFromCodes(languageCodes(model), language);
+}
+
+bool wantsAutoDetect(const TinyModel& model, const char* language) {
+    if (!model.lid) return false;
+    const std::string requested = trim(language ? language : "");
+    if (!requested.empty() && !sameLangCode(requested, "auto")) return false;
+    return languageCodes(model.models).size() > 1;
+}
+
+std::string detectLanguage(const TinyModel& model, const float* pcm,
+                           size_t count) {
+    const std::vector<std::string> codes = languageCodes(model.models);
+    if (codes.empty()) return {};
+    if (model.lid && codes.size() > 1 && pcm && count > 0) {
+        std::string candidates;
+        for (size_t i = 0; i < codes.size(); ++i) {
+            if (i > 0) candidates.push_back(',');
+            candidates += codes[i];
+        }
+        char lang[32] = {};
+        float probability = 0.0f;
+        const size_t n =
+            std::min<size_t>(count, static_cast<size_t>(16000) * 30);
+        if (tinylid_detect(model.lid, pcm, n, candidates.c_str(), lang,
+                           sizeof(lang), &probability) == 1 &&
+            lang[0]) {
+            return pickLanguageFromCodes(codes, lang);
+        }
+    }
+    return codes.front();
 }
 
 std::string joinWords(const std::vector<TinyWord>& words) {
@@ -446,6 +579,12 @@ void wordTimes(const std::vector<TinyWord>& words, int64_t& startMs,
     if (endMs < startMs) endMs = startMs;
 }
 
+struct DeferredFinal {
+    std::string text;
+    int64_t startMs = 0;
+    int64_t endMs = 0;
+};
+
 struct TinyStream {
     std::shared_ptr<TinyModel> model;
     tinyasr_session* session = nullptr;
@@ -455,6 +594,13 @@ struct TinyStream {
     int64_t lastStartMs = 0;
     int64_t lastEndMs = 0;
     bool emittedFinal = false;
+    bool autoDetect = false;
+    std::string requestedLanguage;
+    std::vector<float> pendingAudio;
+    std::vector<DeferredFinal> deferredFinals;
+    std::vector<TinyWord> replaceWords;
+    bool hasReplace = false;
+    std::string streamError;
 
     ~TinyStream() {
         if (session) {
@@ -473,9 +619,23 @@ void emitEvent(TinyStream* stream, const TinyEvent& event) {
         int64_t startMs = 0, endMs = 0;
         wordTimes(event.words, startMs, endMs);
         stream->lastPartial.clear();
+        if (stream->model && stream->model->paraEnabled) {
+            stream->deferredFinals.push_back({text, startMs, endMs});
+            return;
+        }
         stream->emittedFinal = true;
         stream->onUpdate(stream->userData, text.c_str(), startMs, endMs, 1.0,
                          1);
+        return;
+    }
+    if (event.type == "replace") {
+        if (!stream->model || !stream->model->paraEnabled ||
+            event.words.empty()) {
+            return;
+        }
+        stream->replaceWords = event.words;
+        stream->hasReplace = true;
+        stream->lastPartial.clear();
         return;
     }
     if (event.type == "partial") {
@@ -509,9 +669,49 @@ void consumeEvents(TinyStream* stream, const char* json) {
     for (const auto& event : events) emitEvent(stream, event);
 }
 
+void flushFinalEvents(TinyStream* stream) {
+    if (!stream || !stream->onUpdate) return;
+    if (stream->model && stream->model->paraEnabled) {
+        if (stream->hasReplace && !stream->replaceWords.empty()) {
+            const std::string text = trim(joinWords(stream->replaceWords));
+            if (!text.empty()) {
+                int64_t startMs = 0, endMs = 0;
+                wordTimes(stream->replaceWords, startMs, endMs);
+                stream->emittedFinal = true;
+                stream->onUpdate(stream->userData, text.c_str(), startMs, endMs,
+                                 1.0, 1);
+            }
+        } else if (!stream->emittedFinal) {
+            for (const auto& finalSegment : stream->deferredFinals) {
+                stream->emittedFinal = true;
+                stream->onUpdate(stream->userData, finalSegment.text.c_str(),
+                                 finalSegment.startMs, finalSegment.endMs, 1.0,
+                                 1);
+            }
+            if (!stream->emittedFinal && !stream->lastPartial.empty()) {
+                stream->emittedFinal = true;
+                stream->onUpdate(stream->userData, stream->lastPartial.c_str(),
+                                 stream->lastStartMs, stream->lastEndMs, 1.0,
+                                 1);
+            }
+        }
+        stream->deferredFinals.clear();
+        stream->replaceWords.clear();
+        stream->hasReplace = false;
+        return;
+    }
+    if (!stream->emittedFinal && !stream->lastPartial.empty()) {
+        stream->emittedFinal = true;
+        stream->onUpdate(stream->userData, stream->lastPartial.c_str(),
+                         stream->lastStartMs, stream->lastEndMs, 1.0, 1);
+    }
+}
+
 struct ModelFiles {
     std::string asr;
     std::string vad;
+    std::string lid;
+    std::string para;
 };
 
 std::string lowerPathExt(const std::filesystem::path& path) {
@@ -520,6 +720,24 @@ std::string lowerPathExt(const std::filesystem::path& path) {
 
 std::string lowerPathStemExt(const std::filesystem::path& path) {
     return lowerAscii(path.stem().extension().string());
+}
+
+bool resolveOptionalFile(const std::filesystem::path& dir,
+                         const std::string& name, std::string& out,
+                         std::string& error) {
+    std::error_code ec;
+    const std::filesystem::path file = dir / name;
+    if (std::filesystem::is_regular_file(file, ec)) {
+        out = file.string();
+        return true;
+    }
+    const std::filesystem::path gz = dir / (name + ".gz");
+    if (std::filesystem::is_regular_file(gz, ec)) {
+        error = "tinyasr: found " + name +
+                ".gz but not " + name + "; decompress it first: " + gz.string();
+        return false;
+    }
+    return true;
 }
 
 bool resolveModelFiles(const char* modelPath, ModelFiles& files,
@@ -584,6 +802,37 @@ bool resolveModelFiles(const char* modelPath, ModelFiles& files,
             : "tinyasr: silero_vad.onnx not found beside model: " + files.vad;
         return false;
     }
+    const fs::path baseDir = fs::path(files.asr).parent_path();
+    if (!resolveOptionalFile(baseDir, "tinylid.bin", files.lid, error)) {
+        return false;
+    }
+    if (!resolveOptionalFile(baseDir, "tinypar.tpar", files.para, error)) {
+        return false;
+    }
+    return true;
+}
+
+bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return false;
+    if (std::fseek(file, 0, SEEK_END) != 0) {
+        std::fclose(file);
+        return false;
+    }
+    const long size = std::ftell(file);
+    if (size < 0 || std::fseek(file, 0, SEEK_SET) != 0) {
+        std::fclose(file);
+        return false;
+    }
+    out.resize(static_cast<size_t>(size));
+    const size_t read =
+        size > 0 ? std::fread(out.data(), 1, static_cast<size_t>(size), file)
+                 : 0;
+    std::fclose(file);
+    if (read != static_cast<size_t>(size)) {
+        out.clear();
+        return false;
+    }
     return true;
 }
 
@@ -605,8 +854,40 @@ void* tinyasrLoadPlugin(const char* modelPath, char** error) {
     }
     auto model = std::make_shared<TinyModel>();
     model->models = instance;
-    const unsigned hw = std::thread::hardware_concurrency();
-    const uint32_t threads = std::max(1u, std::min(4u, hw ? hw : 1u));
+    if (!files.para.empty()) {
+        if (!tinyasr_set_para_file(model->models, files.para.c_str(), err,
+                                   sizeof(err))) {
+            setError(error, err[0] ? std::string("tinyasr tinypar: ") + err
+                                   : std::string("tinyasr: failed to load "
+                                                 "tinypar.tpar"));
+            return nullptr;
+        }
+        model->paraEnabled = true;
+    }
+    const uint32_t threads =
+        std::max(1u, std::min(4u, performanceCoreCount()));
+    if (!files.lid.empty()) {
+        std::vector<uint8_t> lidBytes;
+        if (!readFileBytes(files.lid, lidBytes)) {
+            setError(error, "tinyasr: cannot read " + files.lid);
+            return nullptr;
+        }
+        model->lid = tinylid_load(lidBytes.data(), lidBytes.size());
+        if (!model->lid) {
+            setError(error, "tinyasr: invalid tinylid model: " + files.lid);
+            return nullptr;
+        }
+        std::vector<uint8_t> vadBytes;
+        if (readFileBytes(files.vad, vadBytes)) {
+            tinylid_set_vad(model->lid, vadBytes.data(), vadBytes.size());
+        }
+#if defined(__APPLE__)
+        tinylid_set_parallel_for(model->lid, appleParallelFor, nullptr,
+                                 threads);
+#else
+        tinylid_set_threads(model->lid, threads);
+#endif
+    }
 #if defined(__APPLE__)
     tinyasr_set_parallel_for(model->models, appleParallelFor, nullptr, threads);
 #else
@@ -630,12 +911,18 @@ void tinyasrUnloadPlugin(void* handle) {
 char* tinyasrOneShot(void* handle, const float* pcm16k, size_t count,
                      const char* language) {
     if (!handle || !pcm16k || count == 0) return nullptr;
+    pinCurrentThreadToBigCores();
     auto model = lookupModel(handle);
     if (!model || !model->models) return nullptr;
     std::unique_lock<std::timed_mutex> lock(model->mutex,
                                             std::chrono::seconds(30));
     if (!lock.owns_lock()) return nullptr;
-    const std::string lang = pickLanguage(model->models, language);
+    std::string lang;
+    if (wantsAutoDetect(*model, language)) {
+        lang = detectLanguage(*model, pcm16k, count);
+    } else {
+        lang = pickLanguage(model->models, language);
+    }
     if (lang.empty()) return nullptr;
     char err[512] = {};
     tinyasr_file* file = tinyasr_file_new(model->models, lang.c_str(), 0, err,
@@ -661,10 +948,57 @@ char* tinyasrOneShot(void* handle, const float* pcm16k, size_t count,
 
 void tinyasrFreeText(char* text) { std::free(text); }
 
+constexpr size_t kAutoDetectSamples = 16000 * 2;
+
+bool createSessionLocked(TinyStream* stream, const std::string& language) {
+    if (!stream || !stream->model || !stream->model->models ||
+        language.empty()) {
+        return false;
+    }
+    char err[512] = {};
+    tinyasr_session* session = tinyasr_session_new(
+        stream->model->models, language.c_str(), nullptr, 0, 0, err,
+        sizeof(err));
+    if (!session) {
+        stream->streamError =
+            err[0] ? err : "tinyasr: failed to start session";
+        return false;
+    }
+    stream->session = session;
+    return true;
+}
+
+bool ensureSessionLocked(TinyStream* stream) {
+    if (!stream || !stream->model || !stream->model->models) return false;
+    if (stream->session) return true;
+    if (!stream->streamError.empty()) return false;
+    if (!stream->autoDetect) {
+        return createSessionLocked(
+            stream, pickLanguage(stream->model->models,
+                                 stream->requestedLanguage.c_str()));
+    }
+    std::string language = detectLanguage(
+        *stream->model, stream->pendingAudio.data(),
+        stream->pendingAudio.size());
+    if (language.empty()) {
+        language = pickLanguage(stream->model->models, nullptr);
+    }
+    if (!createSessionLocked(stream, language)) return false;
+    if (!stream->pendingAudio.empty()) {
+        const char* events = tinyasr_session_push(
+            stream->session, stream->pendingAudio.data(),
+            stream->pendingAudio.size());
+        stream->pendingAudio.clear();
+        consumeEvents(stream, events);
+    }
+    return true;
+}
+
 void* tinyasrStreamBegin(void* handle, int sampleRate, const char* language,
                          VaniSpeechStreamUpdateCallback onUpdate,
                          void* userData, char** error) {
     (void)sampleRate;
+    pinCurrentThreadToBigCores();
     auto model = lookupModel(handle);
     if (!model || !model->models) {
         setError(error, "tinyasr: no loaded model");
@@ -674,62 +1008,64 @@ void* tinyasrStreamBegin(void* handle, int sampleRate, const char* language,
         setError(error, "tinyasr: missing stream callback");
         return nullptr;
     }
-    const std::string lang = pickLanguage(model->models, language);
-    if (lang.empty()) {
-        setError(error, "tinyasr: no language selected");
-        return nullptr;
-    }
-    char err[512] = {};
-    tinyasr_session* session = nullptr;
-    {
-        std::unique_lock<std::timed_mutex> lock(model->mutex,
-                                                std::chrono::seconds(30));
-        if (!lock.owns_lock()) {
-            setError(error, "tinyasr: timed out waiting for model");
-            return nullptr;
-        }
-        session = tinyasr_session_new(model->models, lang.c_str(), nullptr, 0,
-                                     0, err, sizeof(err));
-    }
-    if (!session) {
-        setError(error, err[0] ? std::string("tinyasr: ") + err
-                               : std::string("tinyasr: failed to start session"));
-        return nullptr;
-    }
     auto* stream = new (std::nothrow) TinyStream();
     if (!stream) {
-        tinyasr_session_free(session);
         setError(error, "tinyasr: out of memory");
         return nullptr;
     }
     stream->model = std::move(model);
-    stream->session = session;
     stream->onUpdate = onUpdate;
     stream->userData = userData;
+    stream->requestedLanguage = language ? language : "";
+    stream->autoDetect =
+        wantsAutoDetect(*stream->model, stream->requestedLanguage.c_str());
+    if (!stream->autoDetect) {
+        std::unique_lock<std::timed_mutex> lock(stream->model->mutex,
+                                                std::chrono::seconds(30));
+        if (!lock.owns_lock()) {
+            setError(error, "tinyasr: timed out waiting for model");
+            delete stream;
+            return nullptr;
+        }
+        if (!ensureSessionLocked(stream)) {
+            setError(error, stream->streamError.empty()
+                                ? "tinyasr: no language selected"
+                                : stream->streamError);
+            delete stream;
+            return nullptr;
+        }
+    }
     return stream;
 }
 
 void tinyasrStreamFeed(void* streamHandle, const float* pcm16k, size_t count) {
+    pinCurrentThreadToBigCores();
     auto* stream = static_cast<TinyStream*>(streamHandle);
-    if (!stream || !stream->session || !pcm16k || count == 0) return;
+    if (!stream || !pcm16k || count == 0) return;
     std::unique_lock<std::timed_mutex> lock(stream->model->mutex,
                                             std::chrono::seconds(30));
-    if (!lock.owns_lock()) return;
+    if (!lock.owns_lock() || !stream->streamError.empty()) return;
+    if (!stream->session) {
+        if (!stream->autoDetect) return;
+        stream->pendingAudio.insert(stream->pendingAudio.end(), pcm16k,
+                                    pcm16k + count);
+        if (stream->pendingAudio.size() < kAutoDetectSamples) return;
+        ensureSessionLocked(stream);
+        return;
+    }
     consumeEvents(stream, tinyasr_session_push(stream->session, pcm16k, count));
 }
 
 void tinyasrStreamFinish(void* streamHandle) {
+    pinCurrentThreadToBigCores();
     auto* stream = static_cast<TinyStream*>(streamHandle);
-    if (!stream || !stream->session) return;
+    if (!stream) return;
     std::unique_lock<std::timed_mutex> lock(stream->model->mutex,
                                             std::chrono::seconds(30));
     if (!lock.owns_lock()) return;
+    if (!ensureSessionLocked(stream)) return;
     consumeEvents(stream, tinyasr_session_finish(stream->session));
-    if (!stream->emittedFinal && !stream->lastPartial.empty()) {
-        stream->onUpdate(stream->userData, stream->lastPartial.c_str(),
-                         stream->lastStartMs, stream->lastEndMs, 1.0, 1);
-        stream->emittedFinal = true;
-    }
+    flushFinalEvents(stream);
 }
 
 void tinyasrStreamFree(void* streamHandle) {

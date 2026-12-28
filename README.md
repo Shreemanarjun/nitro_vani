@@ -428,18 +428,23 @@ for the license note, model download/decompress commands and registration.
 
 ```sh
 scripts/fetch_tinyasr.sh
-scripts/build_tinyasr_plugin.sh
-# → example/engines/build/tinyasr-plugin/libvani_tinyasr_engine.{dylib,so}
+scripts/build_tinyasr_plugin.sh            # host shared lib + focused tests
+scripts/build_tinyasr_plugin.sh android    # Android .so + .a (+ headers)
+scripts/build_tinyasr_plugin.sh ios        # iOS static xcframework
 ```
 
 Pass a `.tzf` model file (or a directory containing it) whose sibling
-`silero_vad.onnx` holds the VAD; `loadModelWithEngine('tinyasr', path)` or
-`loadModel(path)` after registration routes `.tzf` to the plug-in. TinyASR
-recognizes one language per session: pass its language code (`en`, `es`, …);
-`auto` picks the model's first language. The example app auto-loads the
-plug-in from app support, and the E2E suite exercises real TinyASR
-transcription/streaming when the library, model, VAD and `speech16k.wav` are
-present there.
+`silero_vad.onnx` holds the VAD. Optional sibling files enable extra features:
+`tinylid.bin` detects the spoken language for `language == "auto"` when a model
+has multiple languages, and `tinypar.tpar` adds paragraph/line-break
+formatting. `loadModelWithEngine('tinyasr', path)` or `loadModel(path)` after
+registration routes `.tzf` to the plug-in. The example model picker includes
+curated TinyASR models with multi-file gzip downloading; the app auto-registers
+the plug-in from app support and the E2E suite exercises real TinyASR
+transcription/streaming when the assets are provisioned. Static Android/iOS
+builds use the header-only `vani_tinyasr_register_engine()` helper in
+`example/engines/tinyasr/vani_tinyasr_engine.h`. `.github/workflows/tinyasr.yml`
+builds the plug-in and runs focused plus real-model E2E tests.
 
 ---
 

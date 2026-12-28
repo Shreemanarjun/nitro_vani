@@ -28,6 +28,20 @@ typedef Recording = ({
   bool hasTranscript,
 });
 
+class _ModelDownloadFile {
+  const _ModelDownloadFile({
+    required this.filename,
+    required this.url,
+    required this.gzip,
+    required this.primary,
+  });
+
+  final String filename;
+  final String url;
+  final bool gzip;
+  final bool primary;
+}
+
 class VaniController {
   VaniController() {
     models.value = _catalog.models;
@@ -275,10 +289,12 @@ class VaniController {
     });
     try {
       await registerTranscribeEngine();
-      if (_disposed) return;
-      await registerTinyAsrEngine();
-      if (_disposed) return;
     } catch (_) {}
+    if (_disposed) return;
+    try {
+      await registerTinyAsrEngine();
+    } catch (_) {}
+    if (_disposed) return;
     availableEngines.value = _vani.speech.availableEngines;
     await loadInputDevices();
     if (_disposed) return;
@@ -351,6 +367,16 @@ class VaniController {
     return m.userAdded ? file.lengthSync() > 0 : file.lengthSync() > 1000000;
   }
 
+  bool _modelReadyInDir(Directory dir, SpeechModel m) {
+    if (!_modelFileReady(File(joinPath(dir.path, m.filename)), m)) return false;
+    for (final extra in m.extraFiles) {
+      final file = File(joinPath(dir.path, extra.filename));
+      if (!file.existsSync()) return false;
+      if (!m.userAdded && file.lengthSync() <= 1000) return false;
+    }
+    return true;
+  }
+
   Future<void> _loadUserModels() async {
     if (_disposed) return;
     try {
@@ -385,8 +411,7 @@ class VaniController {
     if (_disposed) return;
     final ids = <String>{};
     for (final m in _catalog.models) {
-      final f = File(joinPath(dir.path, m.filename));
-      if (_modelFileReady(f, m)) ids.add(m.id);
+      if (_modelReadyInDir(dir, m)) ids.add(m.id);
     }
     if (_disposed) return;
     installedModelIds.value = ids;
@@ -584,6 +609,116 @@ class VaniController {
     }
   }
 
+  List<_ModelDownloadFile> _modelDownloadFiles(SpeechModel m) => [
+    _ModelDownloadFile(
+      filename: m.filename,
+      url: m.url,
+      gzip: m.gzip,
+      primary: true,
+    ),
+    for (final extra in m.extraFiles)
+      _ModelDownloadFile(
+        filename: extra.filename,
+        url: extra.url,
+        gzip: extra.gzip,
+        primary: false,
+      ),
+  ];
+
+  bool _downloadFileReady(
+    Directory dir,
+    SpeechModel m,
+    _ModelDownloadFile spec,
+  ) {
+    final file = File(joinPath(dir.path, spec.filename));
+    if (spec.primary) return _modelFileReady(file, m);
+    if (!file.existsSync()) return false;
+    return m.userAdded ? file.lengthSync() > 0 : file.lengthSync() > 1000;
+  }
+
+  Future<void> _downloadModelFiles({
+    required SpeechModel m,
+    required Directory dir,
+    required List<_ModelDownloadFile> pending,
+    required int seq,
+  }) async {
+    final client = HttpClient();
+    _activeDownloadSeq = seq;
+    _activeDownloadClient = client;
+    downloadingModelId.value = m.id;
+    modelDownloadProgress.value = 0;
+    try {
+      for (var index = 0; index < pending.length; index++) {
+        if (_disposed || seq != _modelRequestSeq) return;
+        final spec = pending[index];
+        final target = File(joinPath(dir.path, spec.filename));
+        await target.parent.create(recursive: true);
+        if (_disposed || seq != _modelRequestSeq) return;
+        final uri = Uri.parse(spec.url);
+        final response = await (await client.getUrl(uri)).close();
+        if (_disposed || seq != _modelRequestSeq) {
+          await response.drain<void>();
+          return;
+        }
+        if (response.statusCode != HttpStatus.ok) {
+          await response.drain<void>();
+          throw HttpException('HTTP ${response.statusCode}', uri: uri);
+        }
+        final total = response.contentLength;
+        // Download beside the target and rename on completion, so an
+        // interrupted download never looks like an installed model.
+        final part = File('${target.path}.part');
+        try {
+          final sink = part.openWrite();
+          var received = 0;
+          var cancelled = false;
+          try {
+            Stream<List<int>> stream = response.map((chunk) {
+              received += chunk.length;
+              if (total > 0 && _activeDownloadSeq == seq) {
+                modelDownloadProgress.value =
+                    (index + received / total) / pending.length;
+              }
+              return chunk;
+            });
+            if (spec.gzip) stream = stream.transform(gzip.decoder);
+            await for (final chunk in stream) {
+              if (_disposed || seq != _modelRequestSeq) {
+                cancelled = true;
+                break;
+              }
+              sink.add(chunk);
+            }
+          } finally {
+            await sink.close();
+          }
+          if (cancelled || _disposed || seq != _modelRequestSeq) return;
+          if (total > 0 && received != total) {
+            throw HttpException(
+              'incomplete download ($received/$total bytes)',
+              uri: uri,
+            );
+          }
+          await part.rename(target.path);
+        } finally {
+          try {
+            if (part.existsSync()) await part.delete();
+          } catch (_) {}
+        }
+      }
+    } finally {
+      client.close();
+      if (_activeDownloadSeq == seq) {
+        _activeDownloadSeq = null;
+        _activeDownloadClient = null;
+        if (!_disposed) {
+          modelDownloadProgress.value = null;
+          downloadingModelId.value = null;
+        }
+      }
+    }
+  }
+
   /// Downloads [m] if needed, loads it, and makes it the active model.
   Future<void> useModel(SpeechModel m) async {
     if (_disposed) return;
@@ -599,78 +734,19 @@ class VaniController {
     _activeModelOps++;
     error.value = null;
     try {
-      final file = await _modelFile(m);
+      final dir = await getApplicationSupportDirectory();
       if (_disposed || seq != _modelRequestSeq) return;
-      if (!_modelFileReady(file, m)) {
-        final client = HttpClient();
-        _activeDownloadSeq = seq;
-        _activeDownloadClient = client;
-        downloadingModelId.value = m.id;
-        modelDownloadProgress.value = 0;
-        try {
-          final response = await (await client.getUrl(
-            Uri.parse(m.url),
-          )).close();
-          if (_disposed || seq != _modelRequestSeq) {
-            await response.drain<void>();
-            return;
-          }
-          if (response.statusCode != HttpStatus.ok) {
-            await response.drain<void>();
-            throw HttpException(
-              'HTTP ${response.statusCode}',
-              uri: Uri.parse(m.url),
-            );
-          }
-          final total = response.contentLength;
-          // Download beside the target and rename on completion, so an
-          // interrupted download never looks like an installed model.
-          final part = File('${file.path}.part');
-          try {
-            final sink = part.openWrite();
-            var received = 0;
-            var cancelled = false;
-            try {
-              await for (final chunk in response) {
-                if (_disposed || seq != _modelRequestSeq) {
-                  cancelled = true;
-                  break;
-                }
-                received += chunk.length;
-                sink.add(chunk);
-                if (total > 0 && _activeDownloadSeq == seq) {
-                  modelDownloadProgress.value = received / total;
-                }
-              }
-            } finally {
-              await sink.close();
-            }
-            if (cancelled || _disposed || seq != _modelRequestSeq) return;
-            if (total > 0 && received != total) {
-              throw HttpException(
-                'incomplete download ($received/$total bytes)',
-              );
-            }
-            await part.rename(file.path);
-          } finally {
-            try {
-              if (part.existsSync()) await part.delete();
-            } catch (_) {}
-          }
-        } finally {
-          client.close();
-          if (_activeDownloadSeq == seq) {
-            _activeDownloadSeq = null;
-            _activeDownloadClient = null;
-            if (!_disposed) {
-              modelDownloadProgress.value = null;
-              downloadingModelId.value = null;
-            }
-          }
+      final file = File(joinPath(dir.path, m.filename));
+      if (!_modelReadyInDir(dir, m)) {
+        final pending = _modelDownloadFiles(m)
+            .where((spec) => !_downloadFileReady(dir, m, spec))
+            .toList(growable: false);
+        if (pending.isNotEmpty) {
+          await _downloadModelFiles(m: m, dir: dir, pending: pending, seq: seq);
+          if (_disposed || seq != _modelRequestSeq) return;
+          await refreshInstalledModels();
+          if (_disposed || seq != _modelRequestSeq) return;
         }
-        if (_disposed || seq != _modelRequestSeq) return;
-        await refreshInstalledModels();
-        if (_disposed || seq != _modelRequestSeq) return;
       }
       switchingModelId.value = m.id;
       switchingModelLabel.value = '${m.label} · ${m.detail}';
@@ -825,10 +901,21 @@ class VaniController {
       error.value = 'Stop recording before deleting models';
       return;
     }
-    final file = await _modelFile(m);
-    try {
-      if (file.existsSync()) file.deleteSync();
-    } catch (_) {}
+    final dir = await getApplicationSupportDirectory();
+    for (final spec in _modelDownloadFiles(m)) {
+      final file = File(joinPath(dir.path, spec.filename));
+      try {
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+      try {
+        final parent = file.parent;
+        if (parent.path != dir.path &&
+            parent.existsSync() &&
+            parent.listSync().isEmpty) {
+          parent.deleteSync();
+        }
+      } catch (_) {}
+    }
     if (_disposed) return;
     if (m.userAdded) {
       _catalog.remove(m.id);

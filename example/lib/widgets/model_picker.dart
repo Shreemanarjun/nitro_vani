@@ -91,6 +91,7 @@ class ModelPicker extends StatelessWidget {
         'tflite',
         'lite',
         'model',
+        'tzf',
         'onnx',
         'ort',
         'mnn',

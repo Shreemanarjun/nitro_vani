@@ -7,11 +7,24 @@
   GPL-3.0-or-later Rust/INT4 ASR with live partial/final updates and
   full-context one-shot transcription, built by `scripts/fetch_tinyasr.sh` /
   `scripts/build_tinyasr_plugin.sh`. Model path accepts a `.tzf` file or a
-  directory containing it plus sibling `silero_vad.onnx`; language `auto`
-  picks the model's first language.
-* Example app auto-registers the optional `tinyasr` engine plug-in; E2E suite
-  covers one-shot and live streaming when its library/model/VAD/speech assets
-  are provisioned in app support.
+  directory containing it plus sibling `silero_vad.onnx`; optional
+  `tinylid.bin` drives real `auto` spoken-language detection on multilingual
+  models, and optional `tinypar.tpar` adds paragraph formatting with safe
+  streaming `replace` handling. Clear errors reject compressed `.gz` models.
+* TinyASR cross-compilation: Android `.so` + static `.a` per ABI
+  (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with headers, iOS device/simulator
+  static `vani_tinyasr_engine.xcframework`, Windows `.dll`/staticlib wiring,
+  and the header-only `vani_tinyasr_register_engine()` static registration
+  helper. Threading uses Apple performance cores + GCD and Android big-core
+  affinity.
+* Example model picker now supports multi-file models with gzip decompression
+  and includes two curated TinyASR models (EN/ES/IT/PT and EN/RU/UK). The
+  optional `tinyasr` plug-in is auto-registered.
+* Focused TinyASR C++ tests (JSON events, language selection, model paths,
+  gzip errors, optional files, event mapping) plus real-model E2E via
+  `TINYASR_TEST_MODEL_DIR`/`TINYASR_TEST_SPEECH`; CI workflow
+  `.github/workflows/tinyasr.yml` builds the plug-in and runs both with a
+  downloaded TinyASR model, VAD, tinylid and tinypar.
 
 ## 0.5.0
 

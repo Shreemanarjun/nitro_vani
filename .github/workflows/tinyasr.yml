@@ -1,0 +1,80 @@
+name: TinyASR
+
+on:
+  pull_request:
+    paths:
+      - 'example/engines/tinyasr/**'
+      - 'scripts/*tinyasr*'
+      - 'src/vani_speech_engine.h'
+      - 'example/lib/model_catalog.dart'
+      - 'example/lib/vani_controller.dart'
+      - 'example/lib/transcribe_engine_loader.dart'
+      - 'example/lib/widgets/model_picker.dart'
+      - 'example/integration_test/app_test.dart'
+      - 'example/integration_test/vani_suite.dart'
+      - '.github/workflows/tinyasr.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'example/engines/tinyasr/**'
+      - 'scripts/*tinyasr*'
+      - 'src/vani_speech_engine.h'
+      - 'example/lib/model_catalog.dart'
+      - 'example/lib/vani_controller.dart'
+      - 'example/lib/transcribe_engine_loader.dart'
+      - 'example/lib/widgets/model_picker.dart'
+      - 'example/integration_test/app_test.dart'
+      - 'example/integration_test/vani_suite.dart'
+      - '.github/workflows/tinyasr.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tinyasr:
+    name: TinyASR build + tests + real-model E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure Cargo
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          cargo --version
+          cmake --version
+
+      - name: Fetch TinyASR
+        run: scripts/fetch_tinyasr.sh
+
+      - name: Build plug-in + focused tests
+        run: scripts/build_tinyasr_plugin.sh host
+
+      - name: Focused tests (JSON, language, paths, events)
+        run: ./example/engines/build/tinyasr-plugin/vani_tinyasr_engine_tests
+
+      - name: Download TinyASR model, VAD, tinylid, tinypar
+        run: |
+          mkdir -p /tmp/tinyasr-ci
+          base="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+          curl -fsSL "$base/en-es-it-pt.tzf.gz" | gzip -dc > /tmp/tinyasr-ci/model.tzf
+          curl -fsSL "$base/silero_vad.onnx.gz" | gzip -dc > /tmp/tinyasr-ci/silero_vad.onnx
+          curl -fsSL "$base/tinylid.bin.gz" | gzip -dc > /tmp/tinyasr-ci/tinylid.bin
+          curl -fsSL "$base/tinypar.tpar.gz" | gzip -dc > /tmp/tinyasr-ci/tinypar.tpar
+
+      - name: Real-model E2E
+        env:
+          TINYASR_TEST_MODEL_DIR: /tmp/tinyasr-ci
+          TINYASR_TEST_SPEECH: ${{ github.workspace }}/example/engines/tinyasr/testdata/speech16k.wav
+        run: ./example/engines/build/tinyasr-plugin/vani_tinyasr_engine_tests

@@ -1,3 +1,30 @@
+/// A secondary downloadable file for a model (for example TinyASR's
+/// `silero_vad.onnx`, `tinylid.bin` and `tinypar.tpar`).
+class SpeechModelExtraFile {
+  const SpeechModelExtraFile({
+    required this.filename,
+    required this.url,
+    this.gzip = false,
+  });
+
+  final String filename;
+  final String url;
+  final bool gzip;
+
+  Map<String, dynamic> toJson() => {
+    'filename': filename,
+    'url': url,
+    'gzip': gzip,
+  };
+
+  static SpeechModelExtraFile fromJson(Map<String, dynamic> json) =>
+      SpeechModelExtraFile(
+        filename: json['filename'] as String,
+        url: json['url'] as String,
+        gzip: json['gzip'] as bool? ?? false,
+      );
+}
+
 /// A downloadable speech model for one of the registered VaniSpeech engines.
 class SpeechModel {
   const SpeechModel({
@@ -8,6 +35,8 @@ class SpeechModel {
     required this.approxMb,
     this.engine = 'whisper',
     this.urlOverride,
+    this.gzip = false,
+    this.extraFiles = const [],
     this.userAdded = false,
   });
 
@@ -32,6 +61,12 @@ class SpeechModel {
   /// Direct download URL; defaults to the curated whisper.cpp repo.
   final String? urlOverride;
 
+  /// Whether the primary download is gzip-compressed and must be decompressed.
+  final bool gzip;
+
+  /// Additional files downloaded beside the primary model file.
+  final List<SpeechModelExtraFile> extraFiles;
+
   /// True for models registered at runtime by the user/app (persisted).
   final bool userAdded;
 
@@ -47,6 +82,8 @@ class SpeechModel {
     'approxMb': approxMb,
     'engine': engine,
     'url': urlOverride,
+    'gzip': gzip,
+    'extraFiles': extraFiles.map((f) => f.toJson()).toList(),
     'userAdded': userAdded,
   };
 
@@ -58,6 +95,11 @@ class SpeechModel {
     approxMb: (json['approxMb'] as num?)?.toInt() ?? 0,
     engine: json['engine'] as String? ?? 'whisper',
     urlOverride: json['url'] as String?,
+    gzip: json['gzip'] as bool? ?? false,
+    extraFiles: (json['extraFiles'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(SpeechModelExtraFile.fromJson)
+        .toList(growable: false),
     userAdded: json['userAdded'] as bool? ?? true,
   );
 }
@@ -123,6 +165,69 @@ const kSpeechModels = <SpeechModel>[
     engine: 'transcribe',
     urlOverride:
         'https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/main/nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf',
+  ),
+  // TinyASR models + Silero VAD + tinylid + tinypar (GPL-3.0-or-later).
+  SpeechModel(
+    id: 'tinyasr-en-es-it-pt',
+    label: 'TinyASR En·Es·It·Pt',
+    detail: 'EN, ES, IT, PT · INT4 · streaming · GPL-3.0',
+    filename: 'tinyasr-en-es-it-pt/model.tzf',
+    approxMb: 37,
+    engine: 'tinyasr',
+    urlOverride:
+        'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz',
+    gzip: true,
+    extraFiles: [
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-es-it-pt/silero_vad.onnx',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz',
+        gzip: true,
+      ),
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-es-it-pt/tinylid.bin',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz',
+        gzip: true,
+      ),
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-es-it-pt/tinypar.tpar',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz',
+        gzip: true,
+      ),
+    ],
+  ),
+  SpeechModel(
+    id: 'tinyasr-en-ru-uk',
+    label: 'TinyASR En·Ru·Uk',
+    detail: 'EN, RU, UK · INT4 · streaming · GPL-3.0',
+    filename: 'tinyasr-en-ru-uk/model.tzf',
+    approxMb: 38,
+    engine: 'tinyasr',
+    urlOverride:
+        'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-ru-uk.tzf.gz',
+    gzip: true,
+    extraFiles: [
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-ru-uk/silero_vad.onnx',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz',
+        gzip: true,
+      ),
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-ru-uk/tinylid.bin',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz',
+        gzip: true,
+      ),
+      SpeechModelExtraFile(
+        filename: 'tinyasr-en-ru-uk/tinypar.tpar',
+        url:
+            'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz',
+        gzip: true,
+      ),
+    ],
   ),
 ];
 
